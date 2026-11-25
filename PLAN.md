@@ -181,3 +181,31 @@ step with no reload, close with blind = expected, variance Rs 0 —
 - run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45664121724
 - at: 2026-11-25 17:52:39 +00:00
 - Checked via `git fetch origin build-status` + `git show origin/build-status:build-status.txt` (first fetch at 22:48 PKT: branch missing; second fetch ~23:15 PKT: branch present). Failed step needs owner's Actions screenshot to fix. Live (pos.kkrrestaurant.com) not touched; no build re-triggered.
+
+## Pre-check before run #4 (Nov 26 ~02:05 PKT, owner order via WhatsApp)
+Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full local pre-check before re-triggering. Run #3 was already triggered (~02:00) before this message arrived; pre-check done anyway, findings feed run #4 if run #3 fails.
+- Icons: VALID (32x32 + 128x128 PNG, 512x512 icon.png, icon.ico with 6 sizes).
+- tauri.conf.json: valid JSON; identifier com.asantech.kkr-desktop; targets [nsis] (unused now — build is --no-bundle, own .nsi does the installer); NO resources/externalBin (correct — workflow stages sidecars, NSIS packages them); frontendDist ../src ✓.
+- Frontend: src/index.html exists (static splash, no build step) ✓.
+- Sidecars: workflow stages Node exe + Postgres bin/lib/share + POS standalone server.js/.next/public into installer/package/resources/ — matches .nsi (.\package) and main.rs resource() (now checks resources/ prefix first) ✓.
+- Workflow YAML: valid; windows-latest; Node 20 pinned; tauri-cli ^2.0 --locked; no cache (acceptable); self-report pushes step outcomes + log tails, token scrubbed ✓.
+- main.rs full manual review (all 435 lines): no remaining compile errors spotted after the 3 fixes + None::<String>.
+- Local `cargo check`: crates.io now ~60 KB/s (was 0.5 KB/s Nov 25) but the Tauri dep tree (~400 crates) is not cached — started in background (pid 47233, log local/cargo-check.log, CARGO_BUILD_JOBS=2). Runs parallel to run #3; results feed run #4 if needed. Run #3's self-report (log tails) remains the primary evidence.
+
+## Build run #3 check — 2026-11-26 02:40 PKT (scheduled check)
+- Run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45700389270 (tag v0.1.0, commit d91e149)
+- Report at: 2026-11-25 21:28:17 +00:00 (02:28 PKT Nov 26) — new report, not run #2 17:52:39.
+- build-status: failure
+- steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=failure stage=skipped nsis=skipped upload=skipped
+- Failed step: tauri_build
+- Key error (tauri-build.log tail):
+  - error[E0308]: mismatched types at src\main.rs:388:51
+  - .open(path.to_string_lossy().to_string(), None::<String>) — expected Option<Program>, found Option<String>
+  - error: could not compile kkr-desktop-pos (bin "kkr-desktop-pos") due to 1 previous error
+  - Error failed to build app: failed to build app
+- No .exe produced (stage/nsis/upload skipped). No re-trigger, no code change by this check. Live untouched.
+
+## Run #3 result + fix (Nov 26 ~02:45 PKT)
+- Run #3 FAILED at tauri_build (self-report with log tails WORKED — no screenshot needed; owner also sent one, same error): E0308 at main.rs:388 — my `None::<String>` regression. tauri-plugin-shell 2.6.0 `Shell::open` takes `with: Option<open::Program>`; plain `None` was correct. Fixed back to `None`. Everything else in main.rs compiled (1 error total, 1 deprecation warning for Shell::open — harmless; opener migration is a later cleanup).
+- Local Windows-target `cargo check` could NOT complete on the dev VM: EDQUOT (disk quota) writing windows-sys rmeta + ld bus error — environment limit (42G free on device, per-user quota hit by cargo downloads+target). Pre-check otherwise clean: icons valid, tauri.conf.json valid, frontendDist exists, workflow valid, full main.rs review clean. Fix is compiler-proven by run #3's own error message.
+- Run #4 triggered with the one-line fix (tag v0.1.0 moved again).

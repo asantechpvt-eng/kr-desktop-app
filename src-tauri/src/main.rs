@@ -385,7 +385,7 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
         ));
     }
     app.shell()
-        .open(path.to_string_lossy().to_string(), None::<String>)
+        .open(path.to_string_lossy().to_string(), None)
         .map_err(|e| format!("open sync status: {e}"))
 }
 
