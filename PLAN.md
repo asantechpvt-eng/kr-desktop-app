@@ -209,3 +209,7 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Run #3 FAILED at tauri_build (self-report with log tails WORKED — no screenshot needed; owner also sent one, same error): E0308 at main.rs:388 — my `None::<String>` regression. tauri-plugin-shell 2.6.0 `Shell::open` takes `with: Option<open::Program>`; plain `None` was correct. Fixed back to `None`. Everything else in main.rs compiled (1 error total, 1 deprecation warning for Shell::open — harmless; opener migration is a later cleanup).
 - Local Windows-target `cargo check` could NOT complete on the dev VM: EDQUOT (disk quota) writing windows-sys rmeta + ld bus error — environment limit (42G free on device, per-user quota hit by cargo downloads+target). Pre-check otherwise clean: icons valid, tauri.conf.json valid, frontendDist exists, workflow valid, full main.rs review clean. Fix is compiler-proven by run #3's own error message.
 - Run #4 triggered with the one-line fix (tag v0.1.0 moved again).
+
+## Run #4 result + fix (Nov 26 ~03:20 PKT)
+- Run #4: tauri_build=SUCCESS (Rust fix proven), stage=SUCCESS, nsis=FAILURE — makensis not on the runner (neither PATH nor C:\Program Files (x86)\NSIS). Self-report + owner screenshot agree.
+- Fix: new "Install NSIS" step (`choco install nsis -y --no-progress`) before the NSIS build step; self-report steps line now includes nsis_install. Run #5 triggered.

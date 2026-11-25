@@ -103,6 +103,16 @@ jobs:
             Copy-Item -Recurse pg-tmp/pgsql/share installer/package/resources/postgres/
           } 2>&1 | Tee-Object -FilePath $log
 
+      # NSIS is NOT preinstalled on windows-latest (run #4 proved it:
+      # neither PATH nor C:\Program Files (x86)\NSIS has makensis).
+      # Chocolatey is preinstalled on the runner; install NSIS with it.
+      - name: Install NSIS
+        id: nsis_install
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build NSIS installer
         id: nsis
         working-directory: installer
@@ -139,7 +149,7 @@ jobs:
             "ref: ${{ github.ref }}",
             "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
             "at: $when",
-            "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
+            "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
           )
           if ($status -ne 'success') {
             foreach ($f in @('pos-build.log','tauri-build.log','stage.log','nsis.log')) {
