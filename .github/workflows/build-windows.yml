@@ -30,6 +30,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout desktop app
         uses: actions/checkout@v4
@@ -91,3 +93,21 @@ jobs:
           name: kkr-desktop-pos-setup-0.1.0
           path: installer/kkr-desktop-pos-setup-0.1.0.exe
           if-no-files-found: error
+
+      # Self-report: push the run result to the `build-status` branch so the
+      # agent can check the build via git (no GitHub login/API token needed).
+      # Never fails the job if the push is refused.
+      - name: Report build status to build-status branch
+        if: always()
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B build-status
+          $status = "${{ job.status }}"
+          $when = Get-Date -Format "yyyy-MM-dd HH:mm:ss K"
+          "build-status: $status`nref: ${{ github.ref }}`nrun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`nat: $when" | Out-File -Encoding utf8 build-status.txt
+          git add build-status.txt
+          git commit -m "build status: $status (${{ github.ref }})"
+          git push --force origin build-status || $true
+        continue-on-error: true
