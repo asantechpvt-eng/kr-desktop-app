@@ -26,12 +26,13 @@ use serde::Deserialize;
 use std::{
     io::Read,
     net::TcpStream,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::Mutex,
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri_plugin_shell::ShellExt;
 
 // ---------------------------------------------------------------------------
 // Config (env overrides, then defaults). Ports are loopback-only by design.
@@ -136,7 +137,7 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         return Ok(());
     }
     let data_dir = data_dir(app).join("postgres-data");
-    let log_file = data_dir(app).join("postgres.log");
+    let log_file = data_dir.join("postgres.log");
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("pg data dir: {e}"))?;
 
     // First run: initialise the cluster (once — initdb refuses a non-empty dir).
@@ -415,7 +416,11 @@ fn main() {
                     log("POS server did not answer within 60s — showing window anyway (check sidecars.log / node-server.log)");
                 }
                 if let Some(window) = handle.get_webview_window("main") {
-                    let _ = window.navigate(format!("http://127.0.0.1:{}/login", pos_port()));
+                    if let Ok(url) =
+                        format!("http://127.0.0.1:{}/login", pos_port()).parse::<tauri::Url>()
+                    {
+                        let _ = window.navigate(url);
+                    }
                     let _ = window.show();
                 }
             });
