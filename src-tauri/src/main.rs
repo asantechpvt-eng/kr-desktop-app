@@ -116,10 +116,19 @@ fn sync_state_path(app: &AppHandle) -> PathBuf {
 ///   <install>/resources/postgres/bin/{pg_ctl,initdb,postgres}.exe
 ///   <install>/resources/asanprint/AsanPrint.exe
 fn resource(app: &AppHandle, rel: &str) -> PathBuf {
-    app.path()
+    let base = app
+        .path()
         .resource_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join(rel)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    // Our NSIS installer lays sidecars out under <install>/resources/<rel>;
+    // Tauri's own bundler would use <install>/<rel>. Accept both so the
+    // shell works regardless of which packaging route produced the install.
+    let with_resources = base.join("resources").join(rel);
+    if with_resources.exists() {
+        with_resources
+    } else {
+        base.join(rel)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -376,7 +385,7 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
         ));
     }
     app.shell()
-        .open(path.to_string_lossy().to_string(), None)
+        .open(path.to_string_lossy().to_string(), None::<String>)
         .map_err(|e| format!("open sync status: {e}"))
 }
 

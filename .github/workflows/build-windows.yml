@@ -1,23 +1,20 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# READY DRAFT — not a proven build yet. The first run on a real
-# windows-latest runner is expected to need one or two small fixes
-# (exact PostgreSQL binaries URL, env vars the POS `next build` wants).
-# Nothing here costs money: windows-latest free minutes cover private
-# repos too, and every tool below is free/open-source.
+# Produces installer/kkr-desktop-pos-setup-0.1.0.exe (NSIS installer:
+# Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
+# sidecar). AsanPrint is NOT bundled here — it ships separately from
+# ~/workspace/asanprint/ (see docs/build-windows.md).
 #
-# OWNER-SIDE PREREQUISITES (before the first run):
-#  1. A GitHub repo for this project (currently only in
-#     ~/workspace/kkr-desktop-app/) with this file committed.
-#  2. Repo secret POS_REPO_TOKEN: a fine-grained PAT with read-only
-#     access to the PRIVATE repo asantechpvt-eng/asantech-pos —
-#     the workflow clones it to build the standalone POS server.
-#     Without it, the `pos-server` sidecar step fails.
+# OWNER-SIDE PREREQUISITES:
+#  1. This repo on GitHub (asantechpvt-eng/kr-desktop-app).
+#  2. Repo secret POS_REPO_TOKEN: fine-grained PAT, read-only Contents
+#     on the PRIVATE repo asantechpvt-eng/asantech-pos.
 #
-# What it produces: installer/kkr-desktop-pos-setup-0.1.0.exe
-# (NSIS installer: Tauri shell + Node sidecar + standalone POS server
-# + PostgreSQL 16 sidecar). AsanPrint is NOT bundled here — it ships
-# separately from ~/workspace/asanprint/ (see docs/build-windows.md).
+# SELF-REPORT: the last step pushes the run result (status, per-step
+# outcomes, and on failure the tail of each step's log) to the
+# `build-status` branch, so the agent can read the failure reason via
+# `git fetch origin build-status` — no GitHub login, no screenshots.
+# The POS_REPO_TOKEN value is scrubbed from the pushed text.
 
 name: Build Windows installer
 
@@ -34,79 +31,130 @@ jobs:
       contents: write
     steps:
       - name: Checkout desktop app
+        id: checkout
         uses: actions/checkout@v4
 
       - name: Rust stable
+        id: rust
         uses: dtolnay/rust-toolchain@stable
 
       - name: Node 20
+        id: node
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
       - name: Install Tauri CLI
+        id: tauri_cli
         run: cargo install tauri-cli --version "^2.0" --locked
 
       - name: Clone POS repo (private — needs POS_REPO_TOKEN)
+        id: clone_pos
         run: git clone https://x-access-token:${{ secrets.POS_REPO_TOKEN }}@github.com/asantechpvt-eng/asantech-pos.git pos-repo
 
       - name: Build POS standalone server
+        id: pos_build
         working-directory: pos-repo/apps/app
-        run: |
-          npm ci
-          npm run build
-        # NOTE: if `next build` needs env (e.g. NEXT_PUBLIC_*), add an
-        # `env:` block here with repo secrets — the runner log will say.
-
-      - name: Build Tauri shell
-        working-directory: src-tauri
-        run: cargo tauri build
-
-      - name: Stage installer package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path installer/package/resources/node
-          New-Item -ItemType Directory -Force -Path installer/package/resources/pos-server
-          New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
-          Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
-          Copy-Item pos-repo/apps/app/.next/standalone/apps/app/server.js installer/package/resources/pos-server/
-          Copy-Item -Recurse pos-repo/apps/app/.next/standalone/apps/app/.next installer/package/resources/pos-server/
-          Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/ -ErrorAction SilentlyContinue
-          # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
-          Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
-          Expand-Archive node.zip -DestinationPath node-tmp
-          Copy-Item node-tmp/node-v20.19.0-win-x64/node.exe installer/package/resources/node/
-          # PostgreSQL 16 Windows "binaries" archive (pin: bump the URL when
-          # EnterpriseDB rolls a new minor; the -binaries.zip has no installer)
-          Invoke-WebRequest -Uri https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip -OutFile pg.zip
-          Expand-Archive pg.zip -DestinationPath pg-tmp
-          Copy-Item -Recurse pg-tmp/pgsql/bin installer/package/resources/postgres/
+          $log = "$env:RUNNER_TEMP\pos-build.log"
+          npm ci 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build 2>&1 | Tee-Object -FilePath $log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # --no-bundle: compile the .exe only. Tauri's own NSIS bundler is
+      # skipped on purpose — installer/kkr-desktop-setup.nsi builds the
+      # real installer (it packages the Node/Postgres/POS sidecars).
+      - name: Build Tauri shell
+        id: tauri_build
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\tauri-build.log"
+          cargo tauri build --no-bundle 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage installer package
+        id: stage
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $log = "$env:RUNNER_TEMP\stage.log"
+          & {
+            New-Item -ItemType Directory -Force -Path installer/package/resources/node
+            New-Item -ItemType Directory -Force -Path installer/package/resources/pos-server
+            New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
+            Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
+            Copy-Item pos-repo/apps/app/.next/standalone/apps/app/server.js installer/package/resources/pos-server/
+            Copy-Item -Recurse pos-repo/apps/app/.next/standalone/apps/app/.next installer/package/resources/pos-server/
+            Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/ -ErrorAction SilentlyContinue
+            # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
+            Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
+            Expand-Archive node.zip -DestinationPath node-tmp
+            Copy-Item node-tmp/node-v20.19.0-win-x64/node.exe installer/package/resources/node/
+            # PostgreSQL 16 Windows "binaries" archive (pin: bump the URL when
+            # EnterpriseDB rolls a new minor; the -binaries.zip has no installer).
+            # bin + lib + share are ALL required for postgres.exe to run.
+            Invoke-WebRequest -Uri https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip -OutFile pg.zip
+            Expand-Archive pg.zip -DestinationPath pg-tmp
+            Copy-Item -Recurse pg-tmp/pgsql/bin installer/package/resources/postgres/
+            Copy-Item -Recurse pg-tmp/pgsql/lib installer/package/resources/postgres/
+            Copy-Item -Recurse pg-tmp/pgsql/share installer/package/resources/postgres/
+          } 2>&1 | Tee-Object -FilePath $log
 
       - name: Build NSIS installer
+        id: nsis
         working-directory: installer
-        run: makensis kkr-desktop-setup.nsi
-        # makensis is preinstalled on windows-latest (Chocolatey NSIS).
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\nsis.log"
+          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+          if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          & $makensis kkr-desktop-setup.nsi 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload installer
+        id: upload
         uses: actions/upload-artifact@v4
         with:
           name: kkr-desktop-pos-setup-0.1.0
           path: installer/kkr-desktop-pos-setup-0.1.0.exe
           if-no-files-found: error
 
-      # Self-report: push the run result to the `build-status` branch so the
-      # agent can check the build via git (no GitHub login/API token needed).
-      # Never fails the job if the push is refused.
+      # Self-report: push status + per-step outcomes (+ log tails on
+      # failure) to the `build-status` branch. Never fails the job.
       - name: Report build status to build-status branch
         if: always()
         shell: pwsh
+        env:
+          POS_TOKEN: ${{ secrets.POS_REPO_TOKEN }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -B build-status
           $status = "${{ job.status }}"
           $when = Get-Date -Format "yyyy-MM-dd HH:mm:ss K"
-          "build-status: $status`nref: ${{ github.ref }}`nrun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`nat: $when" | Out-File -Encoding utf8 build-status.txt
+          $lines = @(
+            "build-status: $status",
+            "ref: ${{ github.ref }}",
+            "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+            "at: $when",
+            "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
+          )
+          if ($status -ne 'success') {
+            foreach ($f in @('pos-build.log','tauri-build.log','stage.log','nsis.log')) {
+              $p = Join-Path $env:RUNNER_TEMP $f
+              if (Test-Path $p) {
+                $lines += ""
+                $lines += "----- $f (last 120 lines) -----"
+                $lines += (Get-Content $p -Tail 120)
+              }
+            }
+          }
+          $text = ($lines -join "`n")
+          if ($env:POS_TOKEN) { $text = $text.Replace($env:POS_TOKEN, '***') }
+          git checkout -B build-status
+          $text | Out-File -Encoding utf8 build-status.txt
           git add build-status.txt
           git commit -m "build status: $status (${{ github.ref }})"
           git push --force origin build-status || $true

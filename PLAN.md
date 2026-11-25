@@ -152,3 +152,32 @@ step with no reload, close with blind = expected, variance Rs 0 —
 - Honest caveat in the file: first runner build may need 1–2 small fixes (exact Postgres zip URL, env for `next build`) — draft, not a proven build. AsanPrint NOT bundled (ships separately).
 - Sidecar URLs verified Nov 25 ~11:00 PKT (HEAD 200 both): nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip and get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip — both resolve; remaining first-run unknowns are only the runner env for `next build` and the Tauri/NSIS steps.
 - Crates.io mirror test Nov 25 ~11:05 PKT (do NOT retry blindly): static.crates.io still ~0.5 KB/s (11 KB in 22s); rsproxy.cn and Tsinghua mirror download URLs both 404 (wrong path or not exposed) and equally slow to answer (~26s). No fast crate route exists from this VM — Windows build stays on the PC / GitHub Actions route.
+
+## Packaging — owner chose GitHub Actions (Nov 25 ~16:21 PKT, via WhatsApp)
+- Local git repo initialized + initial commit cc6d90b (54 files; local/ + .env ignored, secret scan clean — only env-var names + the dev-only fallback literal in main.rs).
+- Deploy key generated: ~/.ssh/github_kkr_desktop, fingerprint SHA256:c10iwbr7uYb6OHE+Yubf502oVKxA+NziFTvfMYFyiSc (+ wrapper ~/.ssh/gh_ssh_kkr_desktop.sh).
+- Owner-side (established pattern, he creates it himself — no repo-creation access here): create empty private repo asantechpvt-eng/kkr-desktop-app, add the deploy key (write), add Actions secret POS_REPO_TOKEN (fine-grained PAT, read-only Contents on asantechpvt-eng/asantech-pos). Then: push + trigger workflow.
+
+## Push DONE (Nov 25 ~21:30 PKT)
+- Owner created the repo as asantechpvt-eng/kr-desktop-app (single k) and added the deploy key (Read/write, SHA256:c101wbr7uYb60HE+Yubf502oVKxA+NziFTvFMYFy1Sc — screenshot-verified). First Add-key attempt 500'd (key NOT added, ls-remote permission denied); retry succeeded.
+- Pushed: remote HEAD == local HEAD == cc6d90b21ff562e41efdbb2dac2b07019fefe578 (ls-remote verified).
+- Still owner-side: Actions secret POS_REPO_TOKEN (fine-grained PAT, read-only Contents on asantechpvt-eng/asantech-pos). Then trigger: push tag v0.1.0 (auto) or Actions → Run workflow.
+
+## Build triggered (Nov 25 ~21:40 PKT)
+- Owner added the Actions secret POS_REPO_TOKEN (fine-grained PAT "kkr app", Contents Read-only on asantechpvt-eng/asantech-pos; expiry: advised 1 year — his chosen value unconfirmed).
+- Tag v0.1.0 pushed (cc6d90b) → workflow runs on windows-latest. No API token here, so run status is owner-watched (Actions tab); artifact = kkr-desktop-pos-setup-0.1.0.exe.
+
+## Build run #1 FAILED (Nov 25 ~22:21 PKT, owner screenshot)
+- Actions page: "Build Windows installer #1", commit cc6d90b, tag v0.1.0, 41 min ago, ran 18m 3s, red X = FAILED. Failed step/error not yet seen — owner asked to open the run and screenshot the red step's log.
+- Self-report step (3978015, on main) was NOT in this run's workflow (tag predates it) — next run will self-report to the build-status branch.
+
+## Build run #1 errors + fix (Nov 25 ~22:22 PKT, owner screenshots)
+- Run #1 (cc6d90b, 17m 59s): checkout/Rust/Node/Tauri CLI (12m 44s)/POS clone (PAT OK, 5s)/POS standalone build (1m 4s) all PASSED. Failed at "Build Tauri shell" — 3 Rust compile errors in src/main.rs: E0618 (line 139 data_dir fn shadowed by local binding), E0599 (line 377 app.shell() — ShellExt trait not imported), E0308 (line 418 window.navigate(String) expected Url). + unused `Path` import warning.
+- Fixed all 4 in dc64987, pushed to main, moved tag v0.1.0 to dc64987 → run #2 triggered WITH the self-report step (result lands on the build-status branch; agent can check via git fetch).
+
+## Build #2 result (Nov 25, 2026 ~23:15 PKT check)
+- build-status: failure
+- ref: refs/tags/v0.1.0
+- run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45664121724
+- at: 2026-11-25 17:52:39 +00:00
+- Checked via `git fetch origin build-status` + `git show origin/build-status:build-status.txt` (first fetch at 22:48 PKT: branch missing; second fetch ~23:15 PKT: branch present). Failed step needs owner's Actions screenshot to fix. Live (pos.kkrrestaurant.com) not touched; no build re-triggered.
