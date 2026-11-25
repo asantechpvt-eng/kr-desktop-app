@@ -213,3 +213,17 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 ## Run #4 result + fix (Nov 26 ~03:20 PKT)
 - Run #4: tauri_build=SUCCESS (Rust fix proven), stage=SUCCESS, nsis=FAILURE — makensis not on the runner (neither PATH nor C:\Program Files (x86)\NSIS). Self-report + owner screenshot agree.
 - Fix: new "Install NSIS" step (`choco install nsis -y --no-progress`) before the NSIS build step; self-report steps line now includes nsis_install. Run #5 triggered.
+
+## Build run #5 check — 2026-11-26 04:00 PKT (scheduled check)
+- Run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45712412596 (tag v0.1.0, commit ac0fc53)
+- Report at: 2026-11-25 22:45:25 +00:00 (03:45 PKT Nov 26) — new report, not run #4 22:13:23.
+- build-status: success
+- steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success upload=success
+- .exe built — artifact `kkr-desktop-pos-setup-0.1.0` in Actions run Artifacts. Live untouched.
+
+## First-run fix (Nov 26 ~05:00 PKT) — owner install showed ERR_CONNECTION_REFUSED
+- Root cause (code-verified): start_node REFUSED to start without KKR_PG_PASSWORD env (nothing sets it on a clean install) → nothing listened on 127.0.0.1:3000. Also missing: DB creation, migrations, seed, AUTH_SECRET; initdb had no --pwfile (PGPASSWORD is ignored by initdb) and no UTF8 encoding.
+- Fix in main.rs: app-managed secrets (pg-password.txt + auth-secret.txt in %APPDATA%, env override kept); initdb --pwfile + --encoding=UTF8 --locale=C; provision_database() after pg start (wait-for-connect, CREATE DATABASE if missing, apply db-init/*.sql in numeric order skipping _meta.schema_version, idempotent seed-first-run.sql); DATABASE_URL_APP=pos_app (RLS, production-faithful) + DATABASE_URL=postgres + AUTH_SECRET + TZ=Asia/Karachi; sidecars.log file logging (+ provision.log); wait 300s + late-retry navigate.
+- Initial login (owner changes after first login): owner@kkr.local / KkrOwner123! / PIN 1234. Seed: tenant Kazim Khan Restaurant (slug kkr), Main Branch, owner role+user, GST 18%, 8% dine-in service charge, Cash+Card. No test menu items.
+- Workflow: stage step now copies pos-repo/infra/db/init/*.sql + db-init/seed-first-run.sql into resources/db-init/. Version 0.1.1 everywhere; tag v0.1.1 → run #6.
+- Owner must CLEAN-reinstall: uninstall 0.1.0 + delete %APPDATA%\KKR Desktop POS (broken first-run state, no real data in it) + install 0.1.1.

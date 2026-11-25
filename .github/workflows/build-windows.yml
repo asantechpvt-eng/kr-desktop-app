@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.0.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.1.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -85,10 +85,17 @@ jobs:
             New-Item -ItemType Directory -Force -Path installer/package/resources/node
             New-Item -ItemType Directory -Force -Path installer/package/resources/pos-server
             New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
+            New-Item -ItemType Directory -Force -Path installer/package/resources/db-init
             Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
             Copy-Item pos-repo/apps/app/.next/standalone/apps/app/server.js installer/package/resources/pos-server/
             Copy-Item -Recurse pos-repo/apps/app/.next/standalone/apps/app/.next installer/package/resources/pos-server/
             Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/ -ErrorAction SilentlyContinue
+            # First-run provisioning: POS migrations + desktop seed. The
+            # shell applies these on first start (create DB, migrations in
+            # numeric order, idempotent seed) — without them a clean
+            # install has no schema and the POS server cannot serve.
+            Copy-Item pos-repo/infra/db/init/*.sql installer/package/resources/db-init/
+            Copy-Item db-init/seed-first-run.sql installer/package/resources/db-init/
             # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
             Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
             Expand-Archive node.zip -DestinationPath node-tmp
@@ -128,8 +135,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.0
-          path: installer/kkr-desktop-pos-setup-0.1.0.exe
+          name: kkr-desktop-pos-setup-0.1.1
+          path: installer/kkr-desktop-pos-setup-0.1.1.exe
           if-no-files-found: error
 
       # Self-report: push status + per-step outcomes (+ log tails on

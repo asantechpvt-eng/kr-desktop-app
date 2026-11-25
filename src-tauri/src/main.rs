@@ -3,9 +3,13 @@
 // What this does:
 //   1. On startup, spawns the local sidecars (in order):
 //        (a) bundled Postgres  (resources/postgres/bin/pg_ctl.exe)
-//        (b) Node sidecar      (resources/node/node.exe + resources/pos-server/server.js,
+//        (b) database provisioning — create the DB if missing, apply any
+//            unapplied migrations (resources/db-init/*.sql), apply the
+//            idempotent first-run seed. First run only takes minutes;
+//            later runs skip everything already applied.
+//        (c) Node sidecar      (resources/node/node.exe + resources/pos-server/server.js,
 //                               the Next.js standalone server, on 127.0.0.1:3000)
-//        (c) AsanHub/AsanPrint (resources/asanprint/AsanPrint.exe) — ONLY if present.
+//        (d) AsanHub/AsanPrint (resources/asanprint/AsanPrint.exe) — ONLY if present.
 //   2. Waits until the Node server answers on 127.0.0.1:3000, then shows the
 //      main window pointed at it. The POS UI is the web app itself — no
 //      separate frontend is bundled (see ../src/index.html, a loading splash
@@ -24,12 +28,14 @@
 
 use serde::Deserialize;
 use std::{
-    io::Read,
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
+    io::{Read, Write},
     net::TcpStream,
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::Mutex,
-    time::{Duration, Instant},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_shell::ShellExt;
@@ -59,12 +65,67 @@ fn pg_database() -> String {
     std::env::var("KKR_PG_DATABASE").unwrap_or_else(|_| "kkr_desktop".to_string())
 }
 
-/// Postgres user for the local database. Password comes from
-/// KKR_PG_PASSWORD (set by the installer/first-run setup); a default is
-/// deliberately NOT baked in — the Node server refuses to start without it
-/// unless KKR_ALLOW_DEFAULT_PG_PASSWORD=1 (dev only).
-fn pg_password() -> Option<String> {
-    std::env::var("KKR_PG_PASSWORD").ok()
+/// App-managed secret: env override if set, else a file in the data dir
+/// (read if present, generated + saved on first run). The till PC owner
+/// never sets or sees these — the app manages its own local database
+/// password and AUTH_SECRET so a clean install works with zero setup.
+/// Files live in %APPDATA%/KKR Desktop POS (user-private). Loopback-only
+/// threat model: the secret protects the local DB from other local apps.
+fn managed_secret(app: &AppHandle, env_key: &str, filename: &str, len: usize) -> Result<String, String> {
+    if let Ok(v) = std::env::var(env_key) {
+        if !v.trim().is_empty() {
+            return Ok(v);
+        }
+    }
+    let path = data_dir(app).join(filename);
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let existing = existing.trim().to_string();
+        if !existing.is_empty() {
+            return Ok(existing);
+        }
+    }
+    let secret = generate_secret(len);
+    std::fs::create_dir_all(data_dir(app)).map_err(|e| format!("data dir: {e}"))?;
+    std::fs::write(&path, &secret).map_err(|e| format!("write {}: {e}", path.display()))?;
+    log(&format!("Generated local secret file {}", path.display()));
+    Ok(secret)
+}
+
+/// Alphanumeric secret from OS-seeded hash state + time + pid (std only).
+fn generate_secret(len: usize) -> String {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut state = {
+        let mut h = RandomState::new().build_hasher();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        h.write_u64(nanos);
+        h.write_u32(std::process::id());
+        h.finish() | 1
+    };
+    let mut out = String::with_capacity(len);
+    for _ in 0..len {
+        // xorshift64*
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let v = state.wrapping_mul(0x2545F4914F6CDD1D);
+        out.push(CHARS[(v % CHARS.len() as u64) as usize] as char);
+    }
+    out
+}
+
+/// Local Postgres password (superuser `postgres` and app role `pos_app`
+/// share it). Env KKR_PG_PASSWORD overrides; otherwise app-managed.
+fn pg_password(app: &AppHandle) -> Result<String, String> {
+    managed_secret(app, "KKR_PG_PASSWORD", "pg-password.txt", 24)
+}
+
+/// AUTH_SECRET for the POS server (JWT signing). Must be stable across
+/// restarts or sessions die — hence stored, not regenerated per run.
+fn auth_secret(app: &AppHandle) -> Result<String, String> {
+    managed_secret(app, "KKR_AUTH_SECRET", "auth-secret.txt", 48)
 }
 
 // ---------------------------------------------------------------------------
@@ -86,10 +147,22 @@ struct AppState {
     sidecars: Mutex<Sidecars>,
 }
 
+/// %APPDATA%/KKR Desktop POS/sidecars.log — set once at setup so log()
+/// can append without an AppHandle. The owner can send this file (plus
+/// postgres.log / provision.log / node-server.log) when something fails.
+static LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
+
 fn log(msg: &str) {
-    // Visible in the console when run with --verbose / in dev; on the till
-    // PC the same lines go to %APPDATA%/KKR Desktop POS/sidecars.log.
     eprintln!("[kkr-desktop] {msg}");
+    if let Some(path) = LOG_FILE.get() {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "[{secs}] {msg}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -152,18 +225,33 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
     // First run: initialise the cluster (once — initdb refuses a non-empty dir).
     if !data_dir.join("PG_VERSION").exists() {
         log("Postgres data dir empty — running initdb (first run only)");
-        let password = pg_password().unwrap_or_else(|| "kkr-desktop-dev-only".to_string());
+        let password = pg_password(app)?;
+        // initdb takes the superuser password ONLY via --pwfile (it ignores
+        // PGPASSWORD). UTF8 + C locale so Urdu text stores correctly on any
+        // Windows locale.
+        let pwfile = data_dir.join(".initdb-pwfile.tmp");
+        std::fs::write(&pwfile, &password).map_err(|e| format!("pwfile write: {e}"))?;
         let status = Command::new(&initdb)
-            .args(["-D", &data_dir.to_string_lossy(), "-U", "postgres", "--auth=md5"])
-            .env("PGPASSWORD", &password)
+            .args([
+                "-D",
+                &data_dir.to_string_lossy(),
+                "-U",
+                "postgres",
+                "--auth=md5",
+                "--encoding=UTF8",
+                "--locale=C",
+                &format!("--pwfile={}", pwfile.to_string_lossy()),
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .status()
             .map_err(|e| format!("initdb spawn: {e}"))?;
+        let _ = std::fs::remove_file(&pwfile);
         if !status.success() {
             return Err(format!("initdb failed (exit {status}); see postgres setup in docs/tauri-scaffold.md"));
         }
+        log("initdb done");
     }
 
     let port = pg_port();
@@ -221,6 +309,166 @@ fn stop_postgres(app: &AppHandle, state: &State<AppState>) {
 }
 
 // ---------------------------------------------------------------------------
+// Database provisioning (first run: create DB + migrations + seed)
+// ---------------------------------------------------------------------------
+
+/// bcrypt hashes of the INITIAL owner credentials (email owner@kkr.local).
+/// These are documented defaults the owner changes after first login —
+/// the seed is ON CONFLICT DO NOTHING, so changed credentials survive.
+const SEED_PW_HASH: &str = "$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG";
+const SEED_PIN_HASH: &str = "$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.";
+
+/// Run a psql query and capture stdout (trimmed). Superuser connection.
+fn psql_query(app: &AppHandle, db: &str, sql: &str) -> Result<String, String> {
+    let psql = resource(app, "postgres/bin/psql.exe");
+    let password = pg_password(app)?;
+    let output = Command::new(&psql)
+        .args([
+            "-h", "127.0.0.1",
+            "-p", &pg_port().to_string(),
+            "-U", "postgres",
+            "-d", db,
+            "-tAc", sql,
+        ])
+        .env("PGPASSWORD", &password)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("psql spawn: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "psql query failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Apply a SQL file with ON_ERROR_STOP=1; output goes to provision.log.
+fn psql_apply(app: &AppHandle, db: &str, file: &PathBuf, vars: &[(&str, &str)]) -> Result<(), String> {
+    let psql = resource(app, "postgres/bin/psql.exe");
+    let password = pg_password(app)?;
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir(app).join("provision.log"))
+        .map_err(|e| format!("provision log: {e}"))?;
+    let log_err = log_file.try_clone().map_err(|e| format!("provision log clone: {e}"))?;
+    let mut cmd = Command::new(&psql);
+    cmd.args([
+        "-h", "127.0.0.1",
+        "-p", &pg_port().to_string(),
+        "-U", "postgres",
+        "-d", db,
+        "-v", "ON_ERROR_STOP=1",
+        "-q",
+    ]);
+    for (k, v) in vars {
+        cmd.args(["-v", &format!("{k}={v}")]);
+    }
+    let status = cmd
+        .arg("-f")
+        .arg(file)
+        .env("PGPASSWORD", &password)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err))
+        .status()
+        .map_err(|e| format!("psql spawn: {e}"))?;
+    if !status.success() {
+        return Err(format!("psql failed on {} (exit {status}); see provision.log", file.display()));
+    }
+    Ok(())
+}
+
+/// Create the database if missing, apply unapplied migrations in numeric
+/// order (same mechanism as the VPS provision script: skip versions in
+/// _meta.schema_version), then apply the idempotent first-run seed.
+fn provision_database(app: &AppHandle) -> Result<(), String> {
+    let psql = resource(app, "postgres/bin/psql.exe");
+    if !psql.exists() {
+        log("psql not bundled — skipping database provisioning");
+        return Ok(());
+    }
+    let db = pg_database();
+
+    // Wait until Postgres accepts connections (pg_ctl -w usually covers
+    // this, but a just-started cluster can still refuse briefly).
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match psql_query(app, "postgres", "SELECT 1") {
+            Ok(_) => break,
+            Err(e) => {
+                if Instant::now() >= deadline {
+                    return Err(format!("Postgres did not accept connections: {e}"));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+    }
+
+    // Create the database if missing.
+    let exists = psql_query(
+        app,
+        "postgres",
+        &format!("SELECT 1 FROM pg_database WHERE datname = '{db}'"),
+    )?;
+    if exists != "1" {
+        log(&format!("Creating database {db}"));
+        psql_query(app, "postgres", &format!("CREATE DATABASE {db}"))?;
+    }
+
+    // Versions already applied (table missing on a fresh DB → none).
+    let applied: std::collections::HashSet<i64> = psql_query(app, &db, "SELECT version FROM _meta.schema_version")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse::<i64>().ok())
+        .collect();
+
+    // Migration files: numeric prefix, numeric order (like `sort -V`).
+    let init_dir = resource(app, "db-init");
+    let mut migrations: Vec<(i64, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&init_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.ends_with(".sql") {
+                continue;
+            }
+            let prefix: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(ver) = prefix.parse::<i64>() {
+                migrations.push((ver, path));
+            }
+        }
+    }
+    migrations.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let total = migrations.len();
+    let password = pg_password(app)?;
+    let mut done = 0usize;
+    for (ver, path) in &migrations {
+        if applied.contains(ver) {
+            continue;
+        }
+        done += 1;
+        log(&format!("Applying migration {done} (version {ver}): {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("")));
+        psql_apply(app, &db, path, &[("pos_app_password", &password)])?;
+    }
+    if done > 0 {
+        log(&format!("Migrations applied: {done} new of {total} total"));
+    } else {
+        log(&format!("Migrations up to date ({total} files, all applied)"));
+    }
+
+    // First-run seed (idempotent — safe on every start).
+    let seed = init_dir.join("seed-first-run.sql");
+    if seed.exists() {
+        psql_apply(app, &db, &seed, &[("pw", SEED_PW_HASH), ("pin", SEED_PIN_HASH)])?;
+        log("First-run seed applied (idempotent)");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Node sidecar (Next.js standalone server)
 // ---------------------------------------------------------------------------
 
@@ -235,27 +483,22 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         ));
     }
     let port = pos_port();
-    let db_url = match pg_password() {
-        Some(pw) => format!(
-            "postgres://postgres:{}@127.0.0.1:{}/{}",
-            pw,
-            pg_port(),
-            pg_database()
-        ),
-        None => {
-            // Dev fallback only — production installs set KKR_PG_PASSWORD.
-            if std::env::var("KKR_ALLOW_DEFAULT_PG_PASSWORD").as_deref() != Ok("1") {
-                return Err(
-                    "KKR_PG_PASSWORD is not set — set it (installer/first-run) or, dev only, KKR_ALLOW_DEFAULT_PG_PASSWORD=1".to_string(),
-                );
-            }
-            format!(
-                "postgres://postgres:kkr-desktop-dev-only@127.0.0.1:{}/{}",
-                pg_port(),
-                pg_database()
-            )
-        }
-    };
+    // App connects as pos_app (RLS applies — same as production);
+    // DATABASE_URL (superuser) is for migrations/scripts only.
+    let password = pg_password(app)?;
+    let db_url_app = format!(
+        "postgres://pos_app:{}@127.0.0.1:{}/{}",
+        password,
+        pg_port(),
+        pg_database()
+    );
+    let db_url = format!(
+        "postgres://postgres:{}@127.0.0.1:{}/{}",
+        password,
+        pg_port(),
+        pg_database()
+    );
+    let secret = auth_secret(app)?;
     let pos_server_dir = resource(app, "pos-server");
     let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
@@ -269,7 +512,9 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         .env("HOSTNAME", "127.0.0.1")
         .env("NODE_ENV", "production")
         .env("DATABASE_URL", &db_url)
-        .env("DATABASE_URL_APP", &db_url)
+        .env("DATABASE_URL_APP", &db_url_app)
+        .env("AUTH_SECRET", &secret)
+        .env("TZ", "Asia/Karachi")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err))
@@ -403,6 +648,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status])
         .setup(|app| {
             let handle = app.handle().clone();
+            let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
             // Sidecars start on a background thread so the window can still
             // appear if a sidecar is slow; the window stays hidden until
             // the POS server answers (see below).
@@ -411,18 +657,25 @@ fn main() {
                 if let Err(e) = start_postgres(&handle, &state) {
                     log(&format!("Postgres sidecar failed: {e}"));
                 }
+                if let Err(e) = provision_database(&handle) {
+                    log(&format!("Database provisioning failed: {e}"));
+                }
                 if let Err(e) = start_node(&handle, &state) {
                     log(&format!("Node sidecar failed: {e}"));
                 }
                 start_asanprint(&handle, &state);
 
-                // Wait up to 60s for the POS server, then show the window.
-                // On timeout we still show it — the webview will show the
-                // connection error and the logs explain which sidecar failed.
-                if wait_for_pos_server(Duration::from_secs(60)) {
+                // Wait up to 300s for the POS server (first run applies
+                // 136 migrations before Node even starts), then show the
+                // window. On timeout we still show it and keep retrying
+                // the navigation in the background — the logs explain
+                // which step failed (sidecars.log / provision.log /
+                // node-server.log in the data dir).
+                let ready = wait_for_pos_server(Duration::from_secs(300));
+                if ready {
                     log("POS server is up — showing window");
                 } else {
-                    log("POS server did not answer within 60s — showing window anyway (check sidecars.log / node-server.log)");
+                    log("POS server did not answer within 300s — showing window anyway, will keep retrying");
                 }
                 if let Some(window) = handle.get_webview_window("main") {
                     if let Ok(url) =
@@ -431,6 +684,21 @@ fn main() {
                         let _ = window.navigate(url);
                     }
                     let _ = window.show();
+                }
+                if !ready {
+                    // Late-start recovery: if the server comes up after
+                    // the timeout, navigate again so the cashier is not
+                    // stuck on the browser error page.
+                    if wait_for_pos_server(Duration::from_secs(600)) {
+                        log("POS server came up late — navigating to login");
+                        if let Some(window) = handle.get_webview_window("main") {
+                            if let Ok(url) =
+                                format!("http://127.0.0.1:{}/login", pos_port()).parse::<tauri::Url>()
+                            {
+                                let _ = window.navigate(url);
+                            }
+                        }
+                    }
                 }
             });
             Ok(())
