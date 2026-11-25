@@ -1,0 +1,93 @@
+# KKR Desktop POS — Windows build (GitHub Actions)
+#
+# READY DRAFT — not a proven build yet. The first run on a real
+# windows-latest runner is expected to need one or two small fixes
+# (exact PostgreSQL binaries URL, env vars the POS `next build` wants).
+# Nothing here costs money: windows-latest free minutes cover private
+# repos too, and every tool below is free/open-source.
+#
+# OWNER-SIDE PREREQUISITES (before the first run):
+#  1. A GitHub repo for this project (currently only in
+#     ~/workspace/kkr-desktop-app/) with this file committed.
+#  2. Repo secret POS_REPO_TOKEN: a fine-grained PAT with read-only
+#     access to the PRIVATE repo asantechpvt-eng/asantech-pos —
+#     the workflow clones it to build the standalone POS server.
+#     Without it, the `pos-server` sidecar step fails.
+#
+# What it produces: installer/kkr-desktop-pos-setup-0.1.0.exe
+# (NSIS installer: Tauri shell + Node sidecar + standalone POS server
+# + PostgreSQL 16 sidecar). AsanPrint is NOT bundled here — it ships
+# separately from ~/workspace/asanprint/ (see docs/build-windows.md).
+
+name: Build Windows installer
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout desktop app
+        uses: actions/checkout@v4
+
+      - name: Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2.0" --locked
+
+      - name: Clone POS repo (private — needs POS_REPO_TOKEN)
+        run: git clone https://x-access-token:${{ secrets.POS_REPO_TOKEN }}@github.com/asantechpvt-eng/asantech-pos.git pos-repo
+
+      - name: Build POS standalone server
+        working-directory: pos-repo/apps/app
+        run: |
+          npm ci
+          npm run build
+        # NOTE: if `next build` needs env (e.g. NEXT_PUBLIC_*), add an
+        # `env:` block here with repo secrets — the runner log will say.
+
+      - name: Build Tauri shell
+        working-directory: src-tauri
+        run: cargo tauri build
+
+      - name: Stage installer package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path installer/package/resources/node
+          New-Item -ItemType Directory -Force -Path installer/package/resources/pos-server
+          New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
+          Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
+          Copy-Item pos-repo/apps/app/.next/standalone/apps/app/server.js installer/package/resources/pos-server/
+          Copy-Item -Recurse pos-repo/apps/app/.next/standalone/apps/app/.next installer/package/resources/pos-server/
+          Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/ -ErrorAction SilentlyContinue
+          # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
+          Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
+          Expand-Archive node.zip -DestinationPath node-tmp
+          Copy-Item node-tmp/node-v20.19.0-win-x64/node.exe installer/package/resources/node/
+          # PostgreSQL 16 Windows "binaries" archive (pin: bump the URL when
+          # EnterpriseDB rolls a new minor; the -binaries.zip has no installer)
+          Invoke-WebRequest -Uri https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip -OutFile pg.zip
+          Expand-Archive pg.zip -DestinationPath pg-tmp
+          Copy-Item -Recurse pg-tmp/pgsql/bin installer/package/resources/postgres/
+
+      - name: Build NSIS installer
+        working-directory: installer
+        run: makensis kkr-desktop-setup.nsi
+        # makensis is preinstalled on windows-latest (Chocolatey NSIS).
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: kkr-desktop-pos-setup-0.1.0
+          path: installer/kkr-desktop-pos-setup-0.1.0.exe
+          if-no-files-found: error

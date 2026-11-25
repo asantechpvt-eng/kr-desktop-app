@@ -1,0 +1,5 @@
+SEED_EXIT=0
+tenants=1
+users=1
+items=2
+paymethods=2

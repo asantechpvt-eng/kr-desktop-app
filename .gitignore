@@ -1,0 +1,20 @@
+# Local proof state — NEVER commit (contains .env secrets + 110M build backup)
+local/
+
+# Secrets anywhere
+.env
+.env.*
+*.pgpass*
+
+# Build outputs
+node_modules/
+target/
+.next/
+installer/package/
+
+# Logs
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db

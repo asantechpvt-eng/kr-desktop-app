@@ -1,0 +1,148 @@
+// Local store — the desktop's mirror of the local Postgres tables the
+// sync engine is allowed to touch. Implemented as a JSON file so the
+// engine runs with Node built-ins only (no pg driver); in production the
+// SAME shape is applied to local Postgres via psql (see applyToPostgresSql
+// below — SQL is generated, never hand-edited per item).
+//
+// CLOUD WINS for master data. Tables/columns touched on PULL:
+//   menu_items: id (key), category_id, name, name_ur, description,
+//     price_paisa, is_available, sort_order, updated_at — UPSERT by id.
+//     Rows deleted on the cloud are NOT deleted locally (a sale may still
+//     reference them); they are marked is_available=false instead.
+//   item_variants: id (key), item_id, name, price_paisa,
+//     price_delta_paisa, sort_order — UPSERT by id, scoped to item.
+//   sync_stock_snapshot (sync-only table, NOT the ledger): ingredient_id,
+//     branch_id, quantity, stock_value_paisa, low_stock, synced_at —
+//     REPLACE per branch. The append-only inventory ledger is NEVER
+//     written by pull; stock adjustments are cloud-owned, local stock
+//     moves only when the local POS sells/pays (its own code path).
+// NEVER touched by pull: orders, order_items, order_payments,
+// till_sessions, till_expenses, till_receipts — a sale punched offline
+// keeps its sold price even if the cloud price moved (till wins).
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export async function readLocalStore(storePath) {
+  try {
+    const raw = JSON.parse(await readFile(storePath, "utf8"));
+    return { items: [], variants: [], stockSnapshot: [], orders: [], ...raw };
+  } catch {
+    return { items: [], variants: [], stockSnapshot: [], orders: [] };
+  }
+}
+
+export async function writeLocalStore(storePath, store) {
+  await mkdir(path.dirname(storePath), { recursive: true });
+  await writeFile(storePath, JSON.stringify(store, null, 2) + "\n", "utf8");
+}
+
+// Apply cloud master data. Returns { itemsUpserted, variantsUpserted, stockRows, priceChanges: [{id,name,oldPaisa,newPaisa}] }.
+// `orders` in the store are deliberately untouched — sold prices never move.
+export function applyMasterData(store, { items = [], stock = [] }, branchId) {
+  const priceChanges = [];
+  let itemsUpserted = 0;
+  let variantsUpserted = 0;
+  const itemById = new Map(store.items.map((i) => [i.id, i]));
+  for (const ci of items) {
+    const local = itemById.get(ci.id);
+    const row = {
+      id: ci.id,
+      category_id: ci.category_id ?? local?.category_id ?? null,
+      name: ci.name,
+      name_ur: ci.name_ur ?? local?.name_ur ?? null,
+      description: ci.description ?? local?.description ?? null,
+      price_paisa: ci.price_paisa,
+      is_available: ci.is_available ?? true,
+      sort_order: ci.sort_order ?? local?.sort_order ?? 0,
+      updated_at: ci.updated_at ?? new Date().toISOString(),
+    };
+    if (local && local.price_paisa !== row.price_paisa) {
+      priceChanges.push({ id: ci.id, name: ci.name, oldPaisa: local.price_paisa, newPaisa: row.price_paisa });
+    }
+    if (local) Object.assign(local, row); else store.items.push(row);
+    itemsUpserted++;
+    for (const v of ci.variants || []) {
+      const vi = store.variants.findIndex((x) => x.id === v.id);
+      const vrow = { id: v.id, item_id: ci.id, name: v.name, price_paisa: v.price_paisa, price_delta_paisa: v.price_delta_paisa ?? 0, sort_order: v.sort_order ?? 0 };
+      if (vi >= 0) Object.assign(store.variants[vi], vrow); else store.variants.push(vrow);
+      variantsUpserted++;
+    }
+  }
+  // Stock snapshot: replace this branch's rows wholesale (reference only).
+  store.stockSnapshot = store.stockSnapshot.filter((s) => s.branch_id !== branchId);
+  for (const s of stock) {
+    store.stockSnapshot.push({
+      ingredient_id: s.ingredient_id ?? s.id,
+      branch_id: branchId,
+      quantity: s.quantity ?? s.stock_qty ?? null,
+      stock_value_paisa: s.stock_value_paisa ?? null,
+      low_stock: !!s.low_stock,
+      synced_at: new Date().toISOString(),
+    });
+  }
+  return { itemsUpserted, variantsUpserted, stockRows: stock.length, priceChanges };
+}
+
+// SQL the production path runs through `psql` against local Postgres
+// (same upsert semantics as applyMasterData above). Returned, not executed,
+// so tests can assert on it without a database.
+export function applyToPostgresSql({ items = [], stock = [] }, branchId) {
+  const esc = (v) => (v === null || v === undefined ? "NULL" : `'${String(v).replace(/'/g, "''")}'`);
+  const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  const lines = ["BEGIN;"];
+  for (const ci of items) {
+    lines.push(
+      `INSERT INTO menu_items (tenant_id, id, category_id, name, name_ur, description, price_paisa, is_available, sort_order, updated_at) ` +
+      `VALUES (current_setting('app.tenant_id')::uuid, ${esc(ci.id)}, ${esc(ci.category_id ?? null)}, ${esc(ci.name)}, ${esc(ci.name_ur ?? null)}, ${esc(ci.description ?? null)}, ${num(ci.price_paisa)}, ${ci.is_available ?? true}, ${num(ci.sort_order)}, now()) ` +
+      `ON CONFLICT (id) DO UPDATE SET category_id=EXCLUDED.category_id, name=EXCLUDED.name, name_ur=EXCLUDED.name_ur, description=EXCLUDED.description, price_paisa=EXCLUDED.price_paisa, is_available=EXCLUDED.is_available, sort_order=EXCLUDED.sort_order, updated_at=now();`,
+    );
+    for (const v of ci.variants || []) {
+      lines.push(
+        `INSERT INTO item_variants (tenant_id, id, item_id, name, price_paisa, price_delta_paisa, sort_order) ` +
+        `VALUES (current_setting('app.tenant_id')::uuid, ${esc(v.id)}, ${esc(ci.id)}, ${esc(v.name)}, ${num(v.price_paisa)}, ${num(v.price_delta_paisa)}, ${num(v.sort_order)}) ` +
+        `ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price_paisa=EXCLUDED.price_paisa, price_delta_paisa=EXCLUDED.price_delta_paisa, sort_order=EXCLUDED.sort_order;`,
+      );
+    }
+  }
+  lines.push(`DELETE FROM sync_stock_snapshot WHERE branch_id = ${esc(branchId)};`);
+  for (const s of stock) {
+    lines.push(
+      `INSERT INTO sync_stock_snapshot (ingredient_id, branch_id, quantity, stock_value_paisa, low_stock, synced_at) ` +
+      `VALUES (${esc(s.ingredient_id ?? s.id)}, ${esc(branchId)}, ${s.quantity ?? s.stock_qty ?? "NULL"}, ${s.stock_value_paisa ?? "NULL"}, ${s.low_stock ? "TRUE" : "FALSE"}, now());`,
+    );
+  }
+  lines.push("COMMIT;");
+  return lines.join("\n");
+}
+
+// Execute the pull upserts against the REAL local Postgres via `psql`
+// (Phase 3 — no longer asserted-by-construction only). Runs the SAME SQL
+// applyToPostgresSql() generates, with app.tenant_id SET first so both
+// the INSERT values and any RLS policy see the tenant. ON_ERROR_STOP=1:
+// any failure aborts the run loudly — the caller writes nothing.
+// The temp SQL file is removed afterwards; the DB password is passed via
+// PGPASSWORD env only, never on the command line or in the SQL.
+export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
+  const db = cfg.localDb;
+  if (!db.password) throw new Error("applyPostgresPull: no local DB password (KKR_LOCAL_DB_PASSWORD)");
+  const tenantId = cfg.localTenantId || "11111111-1111-1111-1111-111111111111";
+  const sql = `SET app.tenant_id = '${tenantId}';\n` + applyToPostgresSql({ items, stock }, cfg.branchId);
+  const dir = await mkdtemp(path.join(os.tmpdir(), "kkr-pg-pull-"));
+  const sqlFile = path.join(dir, "pull.sql");
+  await writeFile(sqlFile, sql, "utf8");
+  try {
+    await execFileAsync("psql", [
+      "-h", db.host, "-p", String(db.port),
+      "-U", db.user, "-d", db.database,
+      "-v", "ON_ERROR_STOP=1", "-q", "-f", sqlFile,
+    ], { env: { ...process.env, PGPASSWORD: db.password }, timeout: 120_000 });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  return { applied: true, itemsUpserted: items.length, stockRows: stock.length };
+}

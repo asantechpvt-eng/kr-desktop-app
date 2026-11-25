@@ -1,0 +1,10 @@
+{
+  "app": "KKR Desktop POS",
+  "schema": 1,
+  "last_synced": "2026-11-25T04:16:15.354Z",
+  "last_push_count": 5,
+  "last_pull_count": 5,
+  "last_error": "unauthorized (401) — session cookie expired or wrong user",
+  "updated_at": "2026-11-25T04:16:22.477Z",
+  "windows_path": "%APPDATA%\\KKR Desktop POS\\sync-state.json"
+}

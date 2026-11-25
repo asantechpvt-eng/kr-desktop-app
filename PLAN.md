@@ -1,0 +1,154 @@
+# KKR Desktop App — PLAN
+
+**Goal:** KKR Desi Restaurant POS as a totally offline Windows desktop app (setup.exe, desktop icon, no browser for daily use). Everything local on the till PC hard disk; browser/API only to fetch the day's synced record so the AsanAI agent can answer and the owner can check records.
+
+**Status:** 2026-11-25 ~05:37 PKT — MY TODAY + SESSION-CLOSE CHECK DONE, 122/122 PASS (local only).
+Leg A DONE + NSIS-validated. Leg B DONE — 10/10 local proof PASS.
+Leg C DONE — sync engine built, mock tests 18/18 PASS (coordinator
+re-ran them: 18/18, exit 0). **Phase 3 integration DONE — Postgres
+upsert path executed for real (22/22 PASS), real pg_dump + restore
+proven, Tauri sync-state file contract implemented + verified.**
+Real staging sync test BLOCKED on staging credentials (parent to
+supply). Live untouched (hard rule).
+**My Today + session-close (Nov 25 ~05:37, local):** My Today and
+session-close figures verified against direct Postgres queries to the
+paisa — dine-in (card) + takeaway (cash) + void, re-fetch after each
+step with no reload, close with blind = expected, variance Rs 0 —
+**122/122 PASS** (details `tests/my-today-session-close.md`).
+
+## Hard rules
+- NEVER touch live pos.kkrrestaurant.com — no live code, DB, deploy, or Caddy. Build/test locally + staging (kkr.asanaipos.com) only.
+- Free/open-source only. No paid service.
+- Staging-first, browser drive, then owner decides next step. No live ship from this project.
+
+## Source
+- POS repo: `asantechpvt-eng/asantech-pos` (private), local clone `~/workspace/asantech-pos`, HEAD `c4c292f3` (Nov 20, 2026: "Offline Owner/ENT + all orders offline + waiter dual-path hub-first").
+- Worktree `~/workspace/asantech-pos-kkr-classic` also exists. This project does NOT modify the repo; it wraps/embeds the POS.
+- POS stack: Next.js 16 / React 19 / TS, Postgres + RLS, Socket.IO, Docker. Already offline-first in browser (offline queue, AsanHub LAN hub, AsanPrint).
+
+## Toolchain probe results (Nov 25, VM-verified)
+- Rust 1.100.0 installed user-local (rustup, `~/.cargo`/`~/.rustup`); targets `x86_64-pc-windows-gnu` + `x86_64-pc-windows-msvc` added.
+- mingw-w64 + NSIS (`makensis` 3.09) installed via apt. Smoke test PROVEN: dependency-free Rust crate → `hello-win.exe` (PE32+) + `makensis` → `hello-win-setup.exe` (Nullsoft installer). MinGW/NSIS work on this VM.
+- Tauri CLI 2.12.6 obtainable prebuilt via npm in 8s (`@tauri-apps/cli`). `cargo install tauri-cli` FAILS (not the CLI — network).
+- **BLOCKER: `static.crates.io` throughput ~3.3 KB/s.** A real Tauri app's crates (tauri, tao, wry, windows-*) are tens of MB → 4–12 hours of downloads before compiling starts. `cargo install` stalls on "transfer too slow". GitHub releases are fast (1.33 MB/s), npm registry is fine.
+- Tauri officially supports ONLY the MSVC target; MSI installers can only be made on Windows. NSIS cross-compile from Linux is possible "with caveats" via cargo-xwin (prebuilt binary already downloaded to /tmp, v0.24.1) + lld/llvm/clang (apt-available, NOT installed).
+- **Realistic .exe routes, ranked:** (1) Windows build machine / owner's Windows PC (supported path); (2) GitHub Actions `windows-latest` runner (standard Tauri CI, free minutes exist even for private repos — needs a repo for this project, owner decision); (3) this VM only if crates.io throughput is fixed or a vendored registry is brought in.
+- **REVISED plan:** author the Tauri scaffold here (code + config, compilable elsewhere); build/test on Linux what CAN be built here — Node sidecar + local Postgres + sync engine + NSIS script. Do NOT burn hours on crates.io downloads. Electron (npm-based deps, likely buildable here) is an ALTERNATIVE to put to the owner — not decided unilaterally.
+
+## Architecture probe results (Nov 25, read-only, repo-verified)
+- DB layer is raw `pg` only — `packages/db/src/index.ts` (Pool + `withTenant` RLS context). **No ORM, no abstraction.** ~530 files touch `client.query` (2,169 occurrences), 420 `route.ts` files, 136 migrations (11,698 lines SQL), RLS + `SECURITY DEFINER` functions.
+- Auth is portable as-is: httpOnly JWT cookie (`asantech_session`, jose HS256, 12h), bcrypt PIN, role gates in `lib/api.ts`. Only credential lookups are DB-dependent.
+- Offline queue is `localStorage`-based (`lib/outbox.ts`, key `asantech.outbox.v1`), drains via `POST /api/till/sync` (max 50 ops, per-op verdict created/duplicate/error), idempotency on `orders.client_ref` unique per tenant (`lib/offline.ts`, 2,429 lines). Works unchanged in a Tauri webview.
+- AsanHub is NOT in the POS repo — Go program in `~/workspace/asanprint/` (hub `:8081` LAN, print `:8080` loopback). Reusable as-is as a sidecar.
+- Static export is IMPOSSIBLE (`output: "standalone"`, 420 API routes, cookie sessions). The UI needs the Node server: `.next/standalone/apps/app/server.js` on localhost.
+- **SQLite port = MAJOR REWORK (weeks, not days):** Postgres-specific surface everywhere (`RETURNING` 235, `ON CONFLICT` 97, `::casts` ~700, `jsonb`, `ILIKE`, `FOR UPDATE`, RLS, triggers, functions). Single-tenancy is the only simplifier (drop RLS, fixed tenant). Hardest: `packages/db` + migrations, `lib/till.ts` (3,240 lines), `lib/offline.ts`, `lib/inventory.ts` (1,954 lines), the 420 routes as a long tail.
+- **REVISED RECOMMENDATION (cheaper, honest): bundle Postgres as a Tauri sidecar** (embedded postgres binaries / local install) — near-zero code change, same SQL/RLS/migrations verbatim. Alternative: remote Postgres + local SQLite only for outbox/cache. Full SQLite port is a later, expensive option — NOT Phase 1.
+- **REVISED Phase 1:** Tauri shell + Node sidecar (Next standalone server on localhost) + bundled local Postgres + AsanHub/AsanPrint sidecars. SQLite only if the outbox needs it (it doesn't — localStorage works).
+
+## Architecture (to confirm after investigation)
+- Shell: **Tauri v2** (free, first choice). Rust backend + webview frontend.
+- Local DB: **bundled Postgres sidecar** (REVISED — see probe results; SQLite port is major rework, not Phase 1). SQLite only for outbox/cache if needed.
+- Installer: Tauri bundler (NSIS) + Inno Setup/NSIS → `setup.exe`, desktop icon, Start menu entry.
+- Auto-update: Tauri updater wiring (signed updates; key handling owner-side).
+- Sync engine: pushes the day's records to the **staging API only** when net is available, or on one Sync click. Visible "last synced: <time>" stamp in the app.
+- Printer: AsanPrint approach (local print service). Barcode scanner = keyboard input (works as-is).
+- Backup: local auto-backup (SQLite file copy) + cloud copy on sync.
+
+## Conflict rules (draft — to finalise after architecture probe)
+- **Till wins for sales made offline:** a sale punched offline on the till is the truth; the cloud must never overwrite or duplicate it (clientRef idempotency, already in the web app's sync path — verify).
+- **Cloud wins for master price/stock changes:** price lists, item master, stock adjustments made by owner/manager on the cloud are the truth; the till pulls them down on sync and never overwrites them with stale local master data.
+- Justification: sales are facts that happened at the counter (money taken, food served) — they cannot be re-decided by the server. Master data is owned by the owner/manager — the till is a consumer of it, not its author. Split-brain on master data is resolved one way only (cloud → till).
+- Open question for owner: if the same item's price is changed on the cloud AND a sale was punched offline at the old price — sale keeps the old price (till wins), future sales use the new price. Confirm, don't assume.
+
+## Phases
+1. **Investigate** (DONE Nov 25): POS architecture probe + toolchain probe. Findings in PLAN.md. Two decisions now sit with parent/owner: (a) bundled-Postgres sidecar vs SQLite port; (b) .exe build route — owner's Windows PC vs GitHub Actions vs Electron alternative.
+   - DECIDED by owner Nov 25 (final, do not re-ask): Postgres sidecar (bundled Postgres, near-zero code change). SQLite port REJECTED (weeks of rewrite). .exe route: Tauri scaffold here + packaging on owner's Windows PC / GitHub Actions / Electron — reported when the scaffold is ready, do not wait on it now.
+2. **Scaffold** (DONE Nov 25 ~08:10 PKT): Tauri project authored (`src-tauri/`: main.rs 435 lines, Cargo.toml, tauri.conf.json, build.rs, icons, `src/index.html` splash) + NSIS installer script (`installer/kkr-desktop-setup.nsi`) + docs (`docs/tauri-scaffold.md`, `docs/build-windows.md`). No crates.io downloads. NSIS script VALIDATED end-to-end with makensis 3.09 (dummy package → `kkr-desktop-pos-setup-0.1.0.exe`, 145,587 bytes; dummy cleaned). NOTE: daemon restarts killed the Leg A worker twice; the coordinator finished the remainder directly. Runtime restarts also wiped apt-installed NSIS/mingw — reinstalled nsis 3.09 via apt for the validation.
+3. **Local Postgres + sidecar test** (DONE Nov 25 ~08:45 PKT): PostgreSQL 16.15 installed on the dev VM (cluster 16/main, DB `kkr_desktop_local`); all 136 migrations applied (`max(version)=148`, resume-safe + nohup runner — foreground runs were killed by runtime restarts twice); local seed (owner user, 2 items, Cash/Card, GST 18%); standalone server on localhost:3100 as `pos_app` (RLS probe tenants=1). **Local proof 10/10 PASS** (login, PIN, till session, order, pay, receipt, double-pay refused; DB: 3 orders, 2 paid, payments 283200 paisa exact). Full record: `tests/local-proof.md`. Scripts: `tests/run-migrations.sh`, `tests/seed-local.sh` (+`.sql`), `tests/run-local-server.sh`, `tests/local-proof.mjs`.
+4. **Sync engine** (DONE Nov 25 ~08:55 PKT — mock-tested): engine built in
+   `sync/` (push outbox ops → staging `/api/till/sync` max 50 ops with
+   created/duplicate/error verdicts; pull master price/stock down;
+   conflict rules per PLAN.md; `sync/state.json` last-synced stamp +
+   `sync/status.mjs`; pg_dump backup before push + keep-last-7).
+   **Mock tests 18/18 PASS** (`tests/run-sync-mock-test.mjs`, mock server
+   `tests/mock-server.mjs`; coordinator re-ran: 18/18, exit 0). Record:
+   `tests/sync-mock-test.md`. Real staging test NOT run — BLOCKED on
+   staging test credentials (parent to supply; checklist:
+   `sync/STAGING-TEST.md`). KNOWN GAPS for Phase 3: (a) mock used the
+   JSON-mirror local store; the engine's Postgres upsert path
+   (`applyToPostgresSql()`) is asserted by construction only — must be
+   executed against the real local Postgres; (b) backup in the mock run
+   was the JSON-snapshot fallback — the real `pg_dump` path is
+   code-reviewed only (pg_dump now exists on this box).
+   **CLOSED Nov 25 ~04:16 PKT (Phase 3 integration, 22/22):** (a) pull
+   now executes `applyToPostgresSql()` for real via `psql`
+   (`applyPostgresPull()` in `sync/lib/localStore.mjs`, `app.tenant_id`
+   SET first; runs BEFORE the JSON mirror is written so a failure
+   leaves both stores untouched) — cloud price change landed in local
+   Postgres rows (Karahi 50000 → 55000, variant too, new item inserted,
+   2 stock rows) and the pushed sale's local row kept its sold price;
+   (b) real `pg_dump` path executed (779–780 KB `.dump`, `pg_restore
+   -l` 1789 lines, restore into scratch DB verified, menu_items count
+   matches); (c) engine now ALSO writes the Tauri-side sync-state file
+   (`%APPDATA%\KKR Desktop POS\sync-state.json`, `last_synced` key;
+   Linux mirror `tests/tauri-sync-state.json`; written on every run,
+   `last_synced` advances only on success) — contract in
+   `docs/sync-state.md`. Test: `tests/run-sync-pg-test.mjs` 22/22;
+   regressions re-run same morning: local-proof 10/10, mock 18/18.
+   Record: `tests/sync-pg-test.md`. Two bugs found + fixed in the run:
+   config default path resolved to `sync/tests/` (fixed to project
+   `tests/`), and a test edit had dropped the `pg_restore -l`
+   assignment (restored).
+5. **Installer + auto-update**: setup.exe (built on Windows route), desktop icon, updater wiring (keys + feed still owner-side — see docs/tauri-scaffold.md).
+   **Phase 3 integration (DONE Nov 25 ~04:16 PKT):** (a) Postgres upsert
+   path executed for real — 22/22; (b) real pg_dump + restore proven;
+   (c) Tauri sync-state file contract done + verified. See Phase 4 note
+   above and `tests/sync-pg-test.md`. Remaining Phase 3 items: (d)
+   first real Tauri compile on Windows / GitHub Actions; (e)
+   bundled-Postgres-on-Windows sidecar is uncompiled (same code path
+   as main.rs, but never run on Windows).
+6. **Test**: offline sale end-to-end, bill print path, sync to staging, staging-API readability of synced data (as the AsanAI agent would read it). Every result recorded; no pass claimed without a run.
+
+## Blockers / open questions
+- Windows .exe on a Linux VM: **BLOCKED by crates.io throughput (~3.3 KB/s)** — real Tauri crates would take 4–12h to download. Routes: owner's Windows PC (best), GitHub Actions windows-latest (needs a repo — owner decision), or fix throughput. Electron (npm deps) is a possible alternative — owner/parent decision, not mine.
+- Rust toolchain: INSTALLED (1.100.0, user-local) + Windows targets; hello-world .exe + installer PROVEN in Phase 1. NOTE: apt-installed mingw + NSIS were wiped by a runtime refresh; nsis 3.09 reinstalled Nov 25 for the installer validation.
+- **Dev VM runtime restarts are killing workers mid-run** (Nov 25: Leg A worker died twice, Leg B worker died twice, foreground migration/seed runs interrupted twice). Mitigation that WORKED: detached nohup + resume-safe scripts (migrations skip applied versions; seed is idempotent). The coordinator finished Legs A+B directly after the second kill. Leg C completed normally.
+- Staging test credentials: needed for the real sync test (Leg C). Parent to supply — do NOT pull from memory/vault. Checklist ready: `sync/STAGING-TEST.md` (needs staging cashier email+password + staging branch UUID).
+- **Phase 3 integration items — CLOSED Nov 25 ~04:16 PKT:** (a) Postgres
+  upsert path executed for real (22/22); (b) real `pg_dump` + restore
+  proven; (c) Tauri sync-state file contract done + verified. REMAINING:
+  (d) first real Tauri compile on Windows / GitHub Actions; (e)
+  bundled-Postgres-on-Windows sidecar is uncompiled (same code path as
+  main.rs, but never run on Windows).
+- Exact local-DB approach (static export vs sidecar Node server vs API shim) depends on the architecture probe.
+
+## Layout
+- `PLAN.md` — this file (kept current).
+- `src-tauri/` — Tauri shell (Rust + config). DONE (see docs/tauri-scaffold.md).
+- `src/` — desktop UI shell / embedded POS entry (loading splash only).
+- `installer/` — NSIS installer script (`kkr-desktop-setup.nsi`, validated).
+- `docs/` — decisions, build instructions, test logs.
+- `sync/` — sync engine (records → staging API, conflict rules, last-synced).
+- `local/` — LOCAL-ONLY proof env + secrets (mode 600/700 — never commit, never share).
+- `tests/` — test scripts + results (`run-migrations.sh`, `seed-local.sh/.sql`, `run-local-server.sh`, `local-proof.mjs`, `local-proof.md`, `migrations.log`).
+- `sqlite/` — EMPTY, leftover from the pre-decision layout. SQLite port was REJECTED (owner decision Nov 25); this dir stays empty unless the decision is revisited.
+
+## Staging sync test — REAL, PASSED Nov 25 ~10:26 PKT
+- Browser drive on kkr.asanaipos.com (staging only, live untouched): signed in as cashier@kkrrestaurant.com (manual entry, saved login NOT used — it holds the owner account now), PIN 2222.
+- Stale Nov 24 session Shift #1 closed first (figures DB-verified: 10 orders, 6 paid, 4 voided, Rs 3,121.20; blind count Rs 3,121.20, variance Rs 0); fresh session opened 25 Nov 10:25 AM, Rs 500 float.
+- Test order #1 (ID 1010): Single roti ×1, Rs 20, Takeaway, Cash paid in full, status Paid. Appeared at once in Recent orders + Orders History (25 Nov: 1 order, Total Rs 20, Paid). "Refresh and sync" → "Already synced." — order synced/registered with NO sync error.
+- Only notice: receipt could not print in the cloud browser ("Paid ✓ — receipt could not be printed; reprint it any time from Recent orders") — expected, no printer in the cloud browser; NOT a sync/order/payment failure.
+- What this proves: the staging /api/till/sync contract accepts real payloads from a real cashier session. The sync ENGINE itself has still not pushed to staging (needs a session cookie / credentials path) — mock 18/18 + Postgres 22/22 + this real-staging contract proof together cover the path.
+
+## My Today + session-close, PART 2 — 644/644 PASS Nov 25 ~11:10 PKT
+- Local-only drive (tests/my-today-session-close-part2.mjs, report tests/my-today-session-close-part2.md): covered every path part 1 left open — partial refund (Rs 63.72 nets cash bucket, order stays paid), full refund of a credit order (Rs 590.00, add-back branch, gross_paid_during 303,584), till expense Rs 200 + receipt Rs 300 via session-ops (recorded → confirmed at close), wasooli Rs 150 linked to the session, delivery + rider settle (per-session rider fee Rs 50 kept; settlement itself is DAY-scoped: 4 deliveries / Rs 20,000 fees / COD Rs 2,996.00 across runs 1–4), and all five non-cash/card buckets (credit 590.00, owner 59.00, entertainment 59.00, staff 59.00, wallet/other 118.00) with no double counting. Close variance Rs 0, session closed, instant re-fetch at every step.
+- Tie algebra (lib/till.ts): buckets + partialAlloc + addBack == gross_paid_during (238,212 + 6,372 + 59,000 = 303,584). A bare buckets == gross check is WRONG once a partial refund exists — run 1's finding.
+- Findings on the way (runs 1–3, all fixed, re-proven run 4): (1) credit pay needs a NORMALIZED mobile — real app rule 400 (base seed sets phone but not phone_normalized; part-2 seed fixes it); (2) order-insensitive map compares needed (ties at Rs 5,900); (3) settlement day-scoped vs session-scoped fees (app correct). Observed, not defects: delivery fee is GST-exempt (delivery grand 74,900 not 76,700); staff-self snapshot carries canonical name "Staff Self Order — Salary Deduction"; close gate correctly refused 409 while an order was open.
+- Still NOT covered: browser UI rendering; discounts / held orders / pool sales / Staff Advance tender; multi-cashier sessions (wasooli link verified single-recorder only).
+
+## Packaging — GitHub Actions workflow READY (Nov 25 ~11:00 PKT)
+- `.github/workflows/build-windows.yml` written + YAML-validated (10 steps): checkout → Rust/Node 20 → Tauri CLI → clone private POS repo → `next build` standalone server → `cargo tauri build` → stage sidecars (Node 20 exe, Postgres 16 binaries, standalone server) → makensis → upload `kkr-desktop-pos-setup-0.1.0.exe`.
+- Still owner-side before first run: (1) a GitHub repo for this project, (2) repo secret POS_REPO_TOKEN (fine-grained PAT, read-only on private asantechpvt-eng/asantech-pos). File header documents both.
+- Honest caveat in the file: first runner build may need 1–2 small fixes (exact Postgres zip URL, env for `next build`) — draft, not a proven build. AsanPrint NOT bundled (ships separately).
+- Sidecar URLs verified Nov 25 ~11:00 PKT (HEAD 200 both): nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip and get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip — both resolve; remaining first-run unknowns are only the runner env for `next build` and the Tauri/NSIS steps.
+- Crates.io mirror test Nov 25 ~11:05 PKT (do NOT retry blindly): static.crates.io still ~0.5 KB/s (11 KB in 22s); rsproxy.cn and Tsinghua mirror download URLs both 404 (wrong path or not exposed) and equally slow to answer (~26s). No fast crate route exists from this VM — Windows build stays on the PC / GitHub Actions route.
