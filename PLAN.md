@@ -321,3 +321,46 @@ Checked build-status branch twice (00:56 PKT and again after a 5-minute wait). B
 - Steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=failure upload=skipped sign=skipped. FAIL (PASS needs build-status: success AND smoke=success).
 - smoke.log tail in the report ends at initdb `Success. You can now start the database server using: pg_ctl ...` — no SMOKE PHASE markers and no pg.log tail present in build-status.txt (308 lines total, file ends right after initdb output). NSIS installer was built (`kkr-desktop-pos-setup-0.1.17.exe`, 54,772,517 bytes) but upload was skipped on smoke failure, so there is no artifact to install.
 - Owner must NOT install 0.1.10–0.1.17. No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched.
+
+## Realtime sidecar + POS pinned to live ref — 2026-11-27 ~05:00 PKT
+
+Owner verified v0.1.20 on his PC: app runs, login works, but Orders showed
+"Reconnecting" on every tab — the shell started Postgres + Node but NOT the
+realtime (Socket.IO) service, so the UI socket never connected. Fixed:
+
+- **Realtime sidecar** (`apps/realtime` in the POS repo: plain Node +
+  socket.io, `node server.js`, NO DB/Redis/AUTH_SECRET — production runs it
+  with only `PORT=4000` + `REALTIME_PUBLISH_KEY`). The shell now starts it
+  after Node (`start_realtime` in main.rs, `no_window()`, log =
+  `realtime.log` in the data dir, killed in `shutdown_sidecars`; non-fatal
+  like AsanPrint). Port 4000 (env `KKR_REALTIME_PORT`). The Next server now
+  gets `REALTIME_URL=http://127.0.0.1:4000` + `REALTIME_PUBLISH_KEY`
+  (app-managed secret `realtime-publish-key.txt`, mirroring production's
+  per-tenant key). Staged as `resources/realtime/` (server.js + package.json
+  + its own node_modules, standalone `npm install --omit=dev` mirroring its
+  Dockerfile) in BOTH the GitHub workflow and build-on-pc.bat. CI smoke now
+  also boots realtime (port 4400) and asserts `/health` 200
+  ("SMOKE REALTIME OK").
+- **UI socket URL**: `realtimeUrl()` (apps/app/lib/useRealtime.ts) — with
+  `NEXT_PUBLIC_REALTIME_URL` unset (as built), localhost/IP hosts connect to
+  `http://localhost:4000`, so the till webview (127.0.0.1) works with NO
+  build-time env. Deliberately NOT setting NEXT_PUBLIC_REALTIME_URL: baking
+  `http://127.0.0.1:4000` would gain nothing and remove runtime flexibility.
+- **LAN/tablet implication (open)**: a tablet loading
+  `http://<till-ip>:3000` also matches the IP branch and gets
+  `http://localhost:4000` — the TABLET's localhost, not the till — so tablet
+  realtime still fails (screens fall back to the 30 s poll; pill shows
+  Connecting/Reconnecting). Cleanest fix = one line in the POS repo
+  `realtimeUrl()`: for IP hostnames return `http://${hostname}:4000`
+  (till 127.0.0.1 → 127.0.0.1:4000 ✓, tablet → till-IP:4000 ✓, live domains
+  unaffected — they never hit the IP branch). Needs the POS staging-first
+  pipeline; NOT done here (POS code untouched).
+- **POS pinned to the live ref** (owner: "pos.kkr wala complete version idr
+  land kro"): live DEPLOYED_REF (VPS /opt/kkr-pos/DEPLOYED_REF, read-only) =
+  `12e19a06` → full `12e19a06fcc4b763e1fa1f7b8be80cab10f03d63` (Nov 26,
+  "Stale till-session deadlock", head of branch `stale-session-deadlock`).
+  GitHub default branch `main` = `3d0ce3a9` (Oct 20) — live is 1,424 commits
+  AHEAD of main, so the old unpinned clone shipped an old POS. Workflow
+  (`env: POS_REF`) and build-on-pc.bat (`POS_REF`) now check out the live
+  SHA after cloning. Re-pin after each live ship: re-read DEPLOYED_REF on
+  the VPS, update POS_REF in both files.

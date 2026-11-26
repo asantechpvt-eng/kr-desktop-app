@@ -6,10 +6,10 @@ rem Double-click this file. It does the same work as the GitHub Actions build
 rem (.github\workflows\build-windows.yml) but locally, in a few minutes:
 rem   1. checks the tools are installed (git, node, npm, cargo, rustc, NSIS)
 rem   2. pulls the latest code for this repo
-rem   3. clones/pulls the private POS repo (pos-repo)
-rem   4. builds the POS server (npm ci + npm run build)
+rem   3. clones/pulls the private POS repo (pos-repo), pinned to the LIVE version
+rem   4. builds the POS server (npm ci + npm run build) + realtime packages
 rem   5. builds the Tauri shell (tauri build --no-bundle)
-rem   6. stages the app + POS server + Node + PostgreSQL + migrations
+rem   6. stages the app + POS server + realtime + Node + PostgreSQL + migrations
 rem   7. builds the installer with NSIS
 rem
 rem Result: installer\kkr-desktop-pos-setup-<version>.exe
@@ -77,17 +77,24 @@ if errorlevel 1 (
 )
 echo.
 
-rem ---------- 3. POS repo (private) -----------------------------------------
+rem ---------- 3. POS repo (private, PINNED to the live version) --------------
+rem POS_REF = the exact code running on pos.kkrrestaurant.com (read from
+rem the VPS /opt/kkr-pos/DEPLOYED_REF). GitHub's main branch is far behind
+rem live, so a plain clone/pull would build an old POS. To re-pin after a
+rem live ship, update POS_REF here AND in .github\workflows\build-windows.yml.
+set "POS_REF=12e19a06fcc4b763e1fa1f7b8be80cab10f03d63"
 set "STEP=Step 3 - Getting the POS repo (pos-repo)"
-echo [3/7] Getting the POS repo ...
+echo [3/7] Getting the POS repo (live version %POS_REF:~0,8%) ...
 if exist "pos-repo\.git" (
-  git -C pos-repo pull
-  if errorlevel 1 echo [WARNING] Could not pull the POS repo - using the copy already on this PC.
+  git -C pos-repo fetch origin
+  if errorlevel 1 echo [WARNING] Could not fetch the POS repo - using the copy already on this PC.
 ) else (
   echo Cloning the private POS repo - first time only ...
   git clone https://github.com/asantechpvt-eng/asantech-pos.git pos-repo
   if errorlevel 1 goto :pos_clone_failed
 )
+git -C pos-repo checkout %POS_REF%
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 4. build the POS server ---------------------------------------
@@ -97,6 +104,22 @@ pushd pos-repo\apps\app
 call npm ci
 if errorlevel 1 goto :fail
 call npm run build
+if errorlevel 1 goto :fail
+popd
+
+rem Realtime sidecar packages (apps\realtime - plain Node + socket.io, no
+rem build step). Mirror its Dockerfile: standalone npm install on
+rem package.json alone, in build-cache (outside the workspace so npm
+rem does not hoist into the monorepo root).
+echo Installing realtime server packages ...
+if not exist build-cache mkdir build-cache
+if not exist build-cache\realtime-build mkdir build-cache\realtime-build
+copy /y "pos-repo\apps\realtime\package.json" build-cache\realtime-build\ >nul
+if errorlevel 1 goto :fail
+copy /y "pos-repo\apps\realtime\server.js" build-cache\realtime-build\ >nul
+if errorlevel 1 goto :fail
+pushd build-cache\realtime-build
+call npm install --omit=dev --no-audit --no-fund
 if errorlevel 1 goto :fail
 popd
 echo.
@@ -130,6 +153,7 @@ if exist installer\package rmdir /s /q installer\package
 if exist installer\package goto :fail
 mkdir installer\package\resources\node
 mkdir installer\package\resources\pos-server
+mkdir installer\package\resources\realtime
 mkdir installer\package\resources\postgres
 mkdir installer\package\resources\db-init
 
@@ -146,6 +170,12 @@ xcopy /e /i /y "pos-repo\apps\app\.next\static" "installer\package\resources\pos
 if errorlevel 1 goto :fail
 
 if exist "pos-repo\apps\app\public" xcopy /e /i /y "pos-repo\apps\app\public" "installer\package\resources\pos-server\apps\app\public\" >nul
+
+rem Realtime sidecar (server.js + package.json + its own node_modules,
+rem prepared in step 4). Without it the UI socket never connects and
+rem every tab shows "Reconnecting" (owner's v0.1.20 screenshots, Nov 27).
+xcopy /e /i /y "build-cache\realtime-build\*" "installer\package\resources\realtime\" >nul
+if errorlevel 1 goto :fail
 
 rem First-run provisioning: POS migrations + desktop seed
 copy /y "pos-repo\infra\db\init\*.sql" installer\package\resources\db-init\ >nul

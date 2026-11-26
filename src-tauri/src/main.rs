@@ -78,6 +78,17 @@ fn pg_port() -> u16 {
         .unwrap_or(5432)
 }
 
+/// Port the realtime (Socket.IO) sidecar listens on. The POS UI derives
+/// http://localhost:<this port> itself for localhost/IP hosts
+/// (apps/app/lib/useRealtime.ts realtimeUrl), so it must stay 4000
+/// unless that UI code changes too.
+fn realtime_port() -> u16 {
+    std::env::var("KKR_REALTIME_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4000)
+}
+
 /// Postgres database name (single tenant — this desktop install is one restaurant).
 fn pg_database() -> String {
     std::env::var("KKR_PG_DATABASE").unwrap_or_else(|_| "kkr_desktop".to_string())
@@ -146,6 +157,13 @@ fn auth_secret(app: &AppHandle) -> Result<String, String> {
     managed_secret(app, "KKR_AUTH_SECRET", "auth-secret.txt", 48)
 }
 
+/// REALTIME_PUBLISH_KEY shared by the realtime sidecar and the POS
+/// server (production generates one per tenant — docker-compose.kkr.yml;
+/// the realtime service rejects /publish calls without it when set).
+fn realtime_publish_key(app: &AppHandle) -> Result<String, String> {
+    managed_secret(app, "KKR_REALTIME_PUBLISH_KEY", "realtime-publish-key.txt", 32)
+}
+
 // ---------------------------------------------------------------------------
 // Sidecar state
 // ---------------------------------------------------------------------------
@@ -154,6 +172,8 @@ fn auth_secret(app: &AppHandle) -> Result<String, String> {
 struct Sidecars {
     /// Node (Next.js standalone server) child process.
     node: Option<Child>,
+    /// Realtime (Socket.IO) child process.
+    realtime: Option<Child>,
     /// AsanHub / AsanPrint child process, if it was started.
     asanprint: Option<Child>,
     /// Postgres data dir, so shutdown can run `pg_ctl stop` (pg_ctl start
@@ -204,6 +224,7 @@ fn sync_state_path(app: &AppHandle) -> PathBuf {
 /// Bundled sidecar files live under the Tauri resource dir:
 ///   <install>/resources/node/node.exe
 ///   <install>/resources/pos-server/apps/app/server.js
+///   <install>/resources/realtime/server.js (+ its node_modules)
 ///   <install>/resources/postgres/bin/{pg_ctl,initdb,postgres}.exe
 ///   <install>/resources/asanprint/AsanPrint.exe
 /// Strip the Windows verbatim-path prefix (`\\?\`) that Tauri's
@@ -644,6 +665,7 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         pg_database()
     );
     let secret = auth_secret(app)?;
+    let publish_key = realtime_publish_key(app)?;
     let pos_server_dir = resource(app, "pos-server/apps/app");
     let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
@@ -664,6 +686,11 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         .env("DATABASE_URL", &db_url)
         .env("DATABASE_URL_APP", &db_url_app)
         .env("AUTH_SECRET", &secret)
+        // Realtime doorbell: publish to the LOCAL realtime sidecar
+        // (the code default http://realtime:4000 is Docker DNS and
+        // does not exist on a desktop install).
+        .env("REALTIME_URL", format!("http://127.0.0.1:{}", realtime_port()))
+        .env("REALTIME_PUBLISH_KEY", &publish_key)
         .env("TZ", "Asia/Karachi")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
@@ -677,6 +704,74 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         .map_err(|e| format!("state lock: {e}"))?
         .node = Some(child);
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Realtime sidecar (Socket.IO doorbell — apps/realtime in the POS repo)
+// ---------------------------------------------------------------------------
+
+/// Start the realtime server so the UI socket connects locally and the
+/// pill reads "Live" instead of "Reconnecting" forever (owner, Nov 27:
+/// v0.1.20 shipped without it — Orders showed Reconnecting on every
+/// tab). Plain Node + socket.io, no DB/Redis: the POS server publishes
+/// events to it over HTTP (REALTIME_URL, set in start_node) and it fans
+/// them out to the tenant room. Production runs it as the `realtime`
+/// compose service on :4000 with only PORT + REALTIME_PUBLISH_KEY set —
+/// mirrored here. Non-fatal by design (like AsanPrint): a dead
+/// realtime must never stop the till — screens fall back to the 30 s
+/// poll. Binds all interfaces (server.js listens on PORT with no host)
+/// so LAN tablets can connect too.
+fn start_realtime(app: &AppHandle, state: &State<AppState>) {
+    let node_exe = resource(app, "node/node.exe");
+    let server_js = resource(app, "realtime/server.js");
+    if !node_exe.exists() || !server_js.exists() {
+        log("Realtime sidecar not bundled — skipping (UI falls back to polling)");
+        return;
+    }
+    let publish_key = match realtime_publish_key(app) {
+        Ok(k) => k,
+        Err(e) => {
+            log(&format!("Realtime publish key failed ({e}) — continuing without realtime"));
+            return;
+        }
+    };
+    let log_file = match std::fs::File::create(data_dir(app).join("realtime.log")) {
+        Ok(f) => f,
+        Err(e) => {
+            log(&format!("Realtime log file failed ({e}) — continuing without realtime"));
+            return;
+        }
+    };
+    let log_err = match log_file.try_clone() {
+        Ok(f) => f,
+        Err(e) => {
+            log(&format!("Realtime log clone failed ({e}) — continuing without realtime"));
+            return;
+        }
+    };
+    let port = realtime_port();
+    let realtime_dir = resource(app, "realtime");
+    let mut cmd = Command::new(&node_exe);
+    match no_window(&mut cmd)
+        .arg(&server_js)
+        .current_dir(&realtime_dir)
+        .env("PORT", port.to_string())
+        .env("NODE_ENV", "production")
+        .env("REALTIME_PUBLISH_KEY", &publish_key)
+        .env("TZ", "Asia/Karachi")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err))
+        .spawn()
+    {
+        Ok(child) => {
+            log(&format!("Realtime sidecar started (pid {:?}) on :{port}", child.id()));
+            if let Ok(mut s) = state.sidecars.lock() {
+                s.realtime = Some(child);
+            }
+        }
+        Err(e) => log(&format!("Realtime spawn failed ({e}) — continuing without it")),
+    }
 }
 
 /// Block (up to `timeout`) until something answers on 127.0.0.1:pos_port().
@@ -730,6 +825,11 @@ fn shutdown_sidecars(app: &AppHandle) {
     if let Ok(mut s) = state.sidecars.lock() {
         if let Some(mut child) = s.node.take() {
             log("Stopping Node sidecar");
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(mut child) = s.realtime.take() {
+            log("Stopping Realtime sidecar");
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -958,6 +1058,7 @@ fn main() {
                 if let Err(e) = start_node(&handle, &state) {
                     log(&format!("Node sidecar failed: {e}"));
                 }
+                start_realtime(&handle, &state);
                 start_asanprint(&handle, &state);
 
                 // Wait up to 300s for the POS server (first run applies

@@ -18,6 +18,16 @@
 
 name: Build Windows installer
 
+# The POS code is PINNED to the exact live deployed ref (owner, Nov 27:
+# "pos.kkr wala complete version idr land kro"). GitHub's default branch
+# (main @ 3d0ce3a9, Oct 20) is 1,424 commits BEHIND live — cloning it
+# ships an old POS. Live ref read from the VPS /opt/kkr-pos/DEPLOYED_REF
+# (12e19a06, Nov 26 "Stale till-session deadlock"). To re-pin after a
+# live ship: re-read DEPLOYED_REF on the VPS and update POS_REF here
+# AND in build-on-pc.bat.
+env:
+  POS_REF: 12e19a06fcc4b763e1fa1f7b8be80cab10f03d63
+
 on:
   workflow_dispatch:
   push:
@@ -52,7 +62,12 @@ jobs:
 
       - name: Clone POS repo (private — needs POS_REPO_TOKEN)
         id: clone_pos
-        run: git clone https://x-access-token:${{ secrets.POS_REPO_TOKEN }}@github.com/asantechpvt-eng/asantech-pos.git pos-repo
+        run: |
+          git clone https://x-access-token:${{ secrets.POS_REPO_TOKEN }}@github.com/asantechpvt-eng/asantech-pos.git pos-repo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pos-repo checkout $env:POS_REF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C pos-repo log -1 --oneline
 
       - name: Cache POS node_modules
         uses: actions/cache@v4
@@ -72,6 +87,21 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build 2>&1 | Tee-Object -FilePath $log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Realtime sidecar deps (apps/realtime — plain Node + socket.io,
+          # no build step). Mirror its Dockerfile exactly: standalone
+          # `npm install --omit=dev` on package.json alone. Done in
+          # RUNNER_TEMP (outside the workspace) so npm does not hoist
+          # into the monorepo root — the staged folder must carry its
+          # own node_modules for `node server.js` to resolve socket.io.
+          $rtTmp = "$env:RUNNER_TEMP\realtime-build"
+          New-Item -ItemType Directory -Force -Path $rtTmp | Out-Null
+          Copy-Item ..\realtime\package.json $rtTmp\
+          Copy-Item ..\realtime\server.js $rtTmp\
+          Push-Location $rtTmp
+          npm install --omit=dev --no-audit --no-fund 2>&1 | Tee-Object -FilePath $log -Append
+          $rtExit = $LASTEXITCODE
+          Pop-Location
+          if ($rtExit -ne 0) { exit $rtExit }
 
       - name: Cache Rust build
         uses: actions/cache@v4
@@ -105,6 +135,7 @@ jobs:
           & {
             New-Item -ItemType Directory -Force -Path installer/package/resources/node
             New-Item -ItemType Directory -Force -Path installer/package/resources/pos-server
+            New-Item -ItemType Directory -Force -Path installer/package/resources/realtime
             New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
             New-Item -ItemType Directory -Force -Path installer/package/resources/db-init
             Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
@@ -120,6 +151,11 @@ jobs:
             # (owner's 0.1.8 screenshots, Nov 26). Copy it in manually.
             Copy-Item -Recurse pos-repo/apps/app/.next/static installer/package/resources/pos-server/apps/app/.next/
             Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/apps/app/ -ErrorAction SilentlyContinue
+            # Realtime sidecar (server.js + package.json + its own
+            # node_modules, prepared in the pos_build step). Without it
+            # the UI socket never connects and every tab shows
+            # "Reconnecting" (owner's v0.1.20 screenshots, Nov 27).
+            Copy-Item -Recurse "$env:RUNNER_TEMP\realtime-build\*" installer/package/resources/realtime/
             # First-run provisioning: POS migrations + desktop seed. The
             # shell applies these on first start (create DB, migrations in
             # numeric order, idempotent seed) — without them a clean
@@ -215,10 +251,31 @@ jobs:
               $env:DATABASE_URL_APP = "postgres://pos_app:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:DATABASE_URL = "postgres://postgres:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:AUTH_SECRET = "smoke-secret-0123456789abcdef0123456789abcdef"
-              $env:PORT = "3100"; $env:HOSTNAME = "127.0.0.1"; $env:TZ = "Asia/Karachi"
-              Write-Output "SMOKE PHASE: starting node server"
-              $node = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\pos-server\apps\app" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\node.log" -RedirectStandardError "$env:RUNNER_TEMP\node-err.log"
+              # Realtime sidecar first, on its own port (4400 in smoke;
+              # 4000 in the app). Start-Process children inherit the
+              # shell env at launch, so PORT must be 4400 for this
+              # launch and 3100 for the POS launch below. The /health
+              # assert proves the staged socket.io deps actually run —
+              # a broken realtime staging is exactly the "Reconnecting
+              # forever" bug from v0.1.20.
+              Write-Output "SMOKE PHASE: starting realtime server"
+              $env:PORT = "4400"; $env:REALTIME_PUBLISH_KEY = "smoke-publish-key"
+              $rt = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\realtime" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\realtime.log" -RedirectStandardError "$env:RUNNER_TEMP\realtime-err.log"
               try {
+                $rtOk = $false
+                for ($i=0; $i -lt 15; $i++) {
+                  try {
+                    $rh = Invoke-WebRequest -Uri "http://127.0.0.1:4400/health" -UseBasicParsing -TimeoutSec 3
+                    if ($rh.StatusCode -eq 200) { $rtOk = $true; break }
+                  } catch { Start-Sleep -Seconds 1 }
+                }
+                if (-not $rtOk) { throw "realtime did not come up" }
+                Write-Output "SMOKE REALTIME OK"
+                $env:REALTIME_URL = "http://127.0.0.1:4400"
+                $env:PORT = "3100"; $env:HOSTNAME = "127.0.0.1"; $env:TZ = "Asia/Karachi"
+                Write-Output "SMOKE PHASE: starting node server"
+                $node = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\pos-server\apps\app" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\node.log" -RedirectStandardError "$env:RUNNER_TEMP\node-err.log"
+                try {
                 $ok = $false
                 for ($i=0; $i -lt 45; $i++) {
                   try {
@@ -235,9 +292,12 @@ jobs:
                 $login = Invoke-WebRequest -Uri "http://127.0.0.1:3100/api/auth/login" -Method POST -Body $loginBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 30
                 if ($login.StatusCode -ne 200) { throw "login POST returned $($login.StatusCode)" }
                 Write-Output "SMOKE LOGIN OK"
-                Write-Output "SMOKE OK: DB up, migrations applied, login 200, CSS present, owner login POST 200"
+                Write-Output "SMOKE OK: DB up, migrations applied, realtime health 200, login 200, CSS present, owner login POST 200"
+                } finally {
+                  Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
+                }
               } finally {
-                Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
+                Stop-Process -Id $rt.Id -Force -ErrorAction SilentlyContinue
               }
             } finally {
               Write-Output "----- pg.log (last 30 lines) -----"
