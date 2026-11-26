@@ -315,8 +315,11 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         let password = pg_password(app)?;
         // initdb takes the superuser password ONLY via --pwfile (it ignores
         // PGPASSWORD). UTF8 + C locale so Urdu text stores correctly on any
-        // Windows locale.
-        let pwfile = data_dir.join(".initdb-pwfile.tmp");
+        // Windows locale. The pwfile must live OUTSIDE the data dir:
+        // initdb refuses a non-empty data directory (same trap as the
+        // postgres.log bug) — it goes in the app data root and is deleted
+        // right after initdb.
+        let pwfile = app_data.join(".initdb-pwfile.tmp");
         std::fs::write(&pwfile, &password).map_err(|e| format!("pwfile write: {e}"))?;
         // initdb output must NOT go to a file inside the data dir:
         // creating postgres.log there first makes the dir non-empty and

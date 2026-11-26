@@ -287,3 +287,8 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - sidecars.log shows TWO app instances: second Node died EADDRINUSE (node-server.log). Fix (0.1.10): tauri-plugin-single-instance — second launch focuses the running window.
 - Owner again sent auth-secret file with the logs — deleted unread, reminded again.
 - 0.1.9 (static fix only) is superseded by 0.1.10 — owner installs 0.1.10 only.
+
+## Build run #15 (v0.1.10) check — 2026-11-27 00:02 PKT (scheduled check)
+- Fetched `origin/build-status` at ~23:57 PKT Nov 26 and again after 5 min at 00:02 PKT Nov 27 (2026-11-26 19:02:12 UTC). Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00.
+- Run #15 (v0.1.10, commit 6849e9f, triggered ~23:40 PKT Nov 26) self-report has NOT landed yet — build-status.txt still holds run #10's v0.1.5 report. Same gap as run #13 (self-report never landed).
+- No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched. Owner can see run #15's result in the Actions tab.
