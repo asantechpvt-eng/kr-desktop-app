@@ -16,7 +16,8 @@
         "visible": false,
         "width": 1366
       }
-    ]
+    ],
+    "withGlobalTauri": true
   },
   "build": {
     "beforeBuildCommand": "",
