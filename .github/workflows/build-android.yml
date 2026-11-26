@@ -80,5 +80,5 @@ jobs:
           cp /tmp/build-status-tablet.txt build-status-tablet.txt
           git add build-status-tablet.txt
           git commit -m "tablet build status ${{ github.run_id }}" 2>/dev/null
-          git push origin build-status 2>/dev/null
+          git push origin build-status 2>/dev/null || { git fetch origin build-status && git rebase origin/build-status && git push origin build-status; }
           true

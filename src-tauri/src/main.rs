@@ -41,6 +41,23 @@ use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// CREATE_NO_WINDOW — every sidecar (initdb/pg_ctl/psql/node) is a
+/// console-subsystem exe; spawned from this GUI app without this flag,
+/// Windows opens a black console window for each one. Provisioning runs
+/// psql ~140 times on first run, so the owner's screen filled with
+/// flashing black windows (video, Nov 26). Never spawn without it.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 // ---------------------------------------------------------------------------
 // Config (env overrides, then defaults). Ports are loopback-only by design.
 // ---------------------------------------------------------------------------
@@ -287,7 +304,14 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         // Windows locale.
         let pwfile = data_dir.join(".initdb-pwfile.tmp");
         std::fs::write(&pwfile, &password).map_err(|e| format!("pwfile write: {e}"))?;
-        let status = Command::new(&initdb)
+        let init_log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_file)
+            .map_err(|e| format!("postgres log: {e}"))?;
+        let init_log_err = init_log.try_clone().map_err(|e| format!("postgres log clone: {e}"))?;
+        let mut cmd = Command::new(&initdb);
+        let status = no_window(&mut cmd)
             .args([
                 "-D",
                 &data_dir.to_string_lossy(),
@@ -299,8 +323,8 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
                 &format!("--pwfile={}", pwfile.to_string_lossy()),
             ])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stdout(Stdio::from(init_log))
+            .stderr(Stdio::from(init_log_err))
             .status()
             .map_err(|e| format!("initdb spawn: {e}"))?;
         let _ = std::fs::remove_file(&pwfile);
@@ -311,7 +335,8 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
     }
 
     let port = pg_port();
-    let status = Command::new(&pg_ctl)
+    let mut cmd = Command::new(&pg_ctl);
+    let status = no_window(&mut cmd)
         .args([
             "start",
             "-D",
@@ -326,7 +351,7 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .status()
         .map_err(|e| format!("pg_ctl start spawn: {e}"))?;
     if !status.success() {
@@ -356,7 +381,8 @@ fn stop_postgres(app: &AppHandle, state: &State<AppState>) {
         return;
     }
     log("Stopping Postgres (pg_ctl stop -m fast)");
-    let _ = Command::new(&pg_ctl)
+    let mut cmd = Command::new(&pg_ctl);
+    let _ = no_window(&mut cmd)
         .args(["stop", "-D", &data_dir.to_string_lossy(), "-m", "fast", "-t", "30"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -378,7 +404,8 @@ const SEED_PIN_HASH: &str = "$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZ
 fn psql_query(app: &AppHandle, db: &str, sql: &str) -> Result<String, String> {
     let psql = resource(app, "postgres/bin/psql.exe");
     let password = pg_password(app)?;
-    let output = Command::new(&psql)
+    let mut cmd = Command::new(&psql);
+    let output = no_window(&mut cmd)
         .args([
             "-h", "127.0.0.1",
             "-p", &pg_port().to_string(),
@@ -411,6 +438,7 @@ fn psql_apply(app: &AppHandle, db: &str, file: &PathBuf, vars: &[(&str, &str)]) 
         .map_err(|e| format!("provision log: {e}"))?;
     let log_err = log_file.try_clone().map_err(|e| format!("provision log clone: {e}"))?;
     let mut cmd = Command::new(&psql);
+    no_window(&mut cmd);
     cmd.args([
         "-h", "127.0.0.1",
         "-p", &pg_port().to_string(),
@@ -450,11 +478,16 @@ fn provision_database(app: &AppHandle) -> Result<(), String> {
 
     // Wait until Postgres accepts connections (pg_ctl -w usually covers
     // this, but a just-started cluster can still refuse briefly).
+    // Auth failure breaks out immediately — retrying cannot fix a wrong
+    // password, and the caller self-heals a stale cluster (see setup).
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         match psql_query(app, "postgres", "SELECT 1") {
             Ok(_) => break,
             Err(e) => {
+                if e.contains("password authentication failed") {
+                    return Err(format!("Postgres auth failed: {e}"));
+                }
                 if Instant::now() >= deadline {
                     return Err(format!("Postgres did not accept connections: {e}"));
                 }
@@ -521,7 +554,40 @@ fn provision_database(app: &AppHandle) -> Result<(), String> {
         psql_apply(app, &db, &seed, &[("pw", SEED_PW_HASH), ("pin", SEED_PIN_HASH)])?;
         log("First-run seed applied (idempotent)");
     }
+    // Mark provisioning as proven-good. The stale-cluster self-heal in
+    // setup only ever replaces a cluster WITHOUT this marker — a cluster
+    // that once provisioned successfully may hold real business data and
+    // is never touched automatically.
+    let _ = std::fs::write(data_dir(app).join("provisioned.ok"), "ok\n");
     Ok(())
+}
+
+/// True once provisioning has succeeded at least once on this install.
+fn provisioned_marker(app: &AppHandle) -> bool {
+    data_dir(app).join("provisioned.ok").exists()
+}
+
+/// Self-heal for a cluster left behind by a broken earlier version
+/// (e.g. 0.1.0 initialised Postgres without the app-managed password,
+/// so every later version fails auth forever). Only called when
+/// provisioning has NEVER succeeded here (no marker) — the data dir
+/// cannot contain real business data. Backs the old dir up (rename,
+/// never delete), then re-runs start_postgres for a fresh initdb.
+fn reset_stale_cluster(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
+    stop_postgres(app, state);
+    std::thread::sleep(Duration::from_millis(500));
+    let pg_dir = data_dir(app).join("postgres-data");
+    if pg_dir.exists() {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = data_dir(app).join(format!("postgres-data.bak-{secs}"));
+        std::fs::rename(&pg_dir, &backup)
+            .map_err(|e| format!("stale cluster backup rename: {e}"))?;
+        log(&format!("Stale Postgres cluster backed up to {}", backup.display()));
+    }
+    start_postgres(app, state)
 }
 
 // ---------------------------------------------------------------------------
@@ -561,7 +627,8 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     let log_err = log_file
         .try_clone()
         .map_err(|e| format!("node log clone: {e}"))?;
-    let child = Command::new(&node_exe)
+    let mut cmd = Command::new(&node_exe);
+    let child = no_window(&mut cmd)
         .arg(&server_js)
         .current_dir(&pos_server_dir)
         .env("PORT", port.to_string())
@@ -614,7 +681,8 @@ fn start_asanprint(app: &AppHandle, state: &State<AppState>) {
     }
     // AsanPrint: hub on :8081 (LAN), print bridge on :8080 (loopback).
     // It self-manages its tray icon / firewall rules on first run.
-    match Command::new(&exe)
+    let mut cmd = Command::new(&exe);
+    match no_window(&mut cmd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -723,6 +791,18 @@ fn main() {
                 }
                 if let Err(e) = provision_database(&handle) {
                     log(&format!("Database provisioning failed: {e}"));
+                    // Stale-cluster self-heal: auth failure + never
+                    // provisioned here → the cluster predates the
+                    // app-managed password. Back it up and re-init once.
+                    if e.contains("password authentication failed") && !provisioned_marker(&handle) {
+                        log("Auth failed on a never-provisioned cluster — resetting it (backup kept)");
+                        match reset_stale_cluster(&handle, &state)
+                            .and_then(|_| provision_database(&handle))
+                        {
+                            Ok(()) => log("Stale-cluster reset succeeded — database provisioned"),
+                            Err(e2) => log(&format!("Stale-cluster reset failed: {e2}")),
+                        }
+                    }
                 }
                 if let Err(e) = start_node(&handle, &state) {
                     log(&format!("Node sidecar failed: {e}"));
@@ -742,10 +822,20 @@ fn main() {
                     log("POS server did not answer within 300s — showing window anyway, will keep retrying");
                 }
                 if let Some(window) = handle.get_webview_window("main") {
-                    if let Ok(url) =
-                        format!("http://127.0.0.1:{}/login", pos_port()).parse::<tauri::Url>()
-                    {
-                        let _ = window.navigate(url);
+                    if ready {
+                        if let Ok(url) =
+                            format!("http://127.0.0.1:{}/login", pos_port()).parse::<tauri::Url>()
+                        {
+                            let _ = window.navigate(url);
+                        }
+                    } else {
+                        // Never navigate to a dead URL (browser error page).
+                        // Stay on the splash and say plainly what to send.
+                        let _ = window.eval(
+                            "var el=document.getElementById('status');\
+                             if(el){el.textContent='App start nahi ho saki. Ye file bhejein: %APPDATA%\\\\KKR Desktop POS\\\\sidecars.log';}\
+                             var sp=document.querySelector('.spin'); if(sp){sp.style.display='none';}",
+                        );
                     }
                     let _ = window.show();
                 }

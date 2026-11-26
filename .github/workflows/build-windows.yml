@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.4.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.5.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -135,44 +135,48 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.4
-          path: installer/kkr-desktop-pos-setup-0.1.4.exe
+          name: kkr-desktop-pos-setup-0.1.5
+          path: installer/kkr-desktop-pos-setup-0.1.5.exe
           if-no-files-found: error
 
       # Self-report: push status + per-step outcomes (+ log tails on
       # failure) to the `build-status` branch. Never fails the job.
+      # (Bash + the same proven pattern as the Android workflow — the old
+      # pwsh version's reports silently never landed for runs #6/#7.)
       - name: Report build status to build-status branch
         if: always()
-        shell: pwsh
+        shell: bash
         env:
           POS_TOKEN: ${{ secrets.POS_REPO_TOKEN }}
         run: |
+          set +e
+          RT="$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")"
+          {
+            echo "build-status: ${{ job.status }}"
+            echo "ref: ${{ github.ref }}"
+            echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
+            if [ "${{ job.status }}" != "success" ]; then
+              for f in pos-build.log tauri-build.log stage.log nsis.log; do
+                if [ -f "$RT/$f" ]; then
+                  echo ""
+                  echo "----- $f (last 120 lines) -----"
+                  tail -n 120 "$RT/$f"
+                fi
+              done
+            fi
+          } > /tmp/build-status.txt
+          if [ -n "$POS_TOKEN" ]; then
+            python -c "import os; p='/tmp/build-status.txt'; t=open(p, encoding='utf-8', errors='ignore').read(); open(p, 'w', encoding='utf-8').write(t.replace(os.environ.get('POS_TOKEN', chr(0)), '***'))"
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          $status = "${{ job.status }}"
-          $when = Get-Date -Format "yyyy-MM-dd HH:mm:ss K"
-          $lines = @(
-            "build-status: $status",
-            "ref: ${{ github.ref }}",
-            "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
-            "at: $when",
-            "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
-          )
-          if ($status -ne 'success') {
-            foreach ($f in @('pos-build.log','tauri-build.log','stage.log','nsis.log')) {
-              $p = Join-Path $env:RUNNER_TEMP $f
-              if (Test-Path $p) {
-                $lines += ""
-                $lines += "----- $f (last 120 lines) -----"
-                $lines += (Get-Content $p -Tail 120)
-              }
-            }
-          }
-          $text = ($lines -join "`n")
-          if ($env:POS_TOKEN) { $text = $text.Replace($env:POS_TOKEN, '***') }
-          git checkout -B build-status
-          $text | Out-File -Encoding utf8 build-status.txt
+          git fetch origin build-status 2>/dev/null
+          git checkout -B build-status origin/build-status 2>/dev/null || git checkout --orphan build-status
+          cp /tmp/build-status.txt build-status.txt
           git add build-status.txt
-          git commit -m "build status: $status (${{ github.ref }})"
-          git push --force origin build-status || $true
+          git commit -m "build status: ${{ job.status }} (${{ github.ref }})" 2>/dev/null
+          git push origin build-status 2>/dev/null || { git fetch origin build-status && git rebase origin/build-status && git push origin build-status; }
+          true
         continue-on-error: true
