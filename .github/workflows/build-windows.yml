@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.16.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.17.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -167,41 +167,54 @@ jobs:
       # initdb failures) in CI instead of on the owner's PC.
       - name: Smoke test sidecars
         id: smoke
-        timeout-minutes: 25
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\smoke.log"
           & {
             $pkg = (Resolve-Path "installer/package/resources").Path
             $data = "$env:RUNNER_TEMP\smoke-pgdata"
-            "smokepw123" | Out-File -Encoding ascii "$env:RUNNER_TEMP\pw.txt"
+            [IO.File]::WriteAllText("$env:RUNNER_TEMP\pw.txt", "smokepw123")
             & "$pkg\postgres\bin\initdb.exe" -D $data -U postgres --pwfile="$env:RUNNER_TEMP\pw.txt" --encoding=UTF8 --locale=C --auth=md5
             if ($LASTEXITCODE -ne 0) { throw "initdb failed" }
-            # pg_ctl output MUST go to a file, never the pipeline: the
-            # postmaster inherits the pipe handle and PowerShell then waits
-            # forever for EOF (runs #20/#21 hung here after "server started").
-            & "$pkg\postgres\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\pg.log" -o "-p 55432" start *> "$env:RUNNER_TEMP\pgctl.log"
-            if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed" }
+            Write-Host "SMOKE PHASE: initdb done, starting postgres"
+            # pg_ctl via Start-Process -Wait, output to files: running it in
+            # the pipeline hung runs #20/#21/#23 (postmaster inherits the
+            # pipe handle; PowerShell waits for an EOF that never comes).
+            $pgctl = Start-Process -FilePath "$pkg\postgres\bin\pg_ctl.exe" -ArgumentList @("-D", $data, "-l", "$env:RUNNER_TEMP\pg.log", "-o", "-p 55432", "-w", "-t", "60", "start") -Wait -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\pgctl-out.log" -RedirectStandardError "$env:RUNNER_TEMP\pgctl-err.log"
+            if ($pgctl.ExitCode -ne 0) { throw "pg_ctl start failed (exit $($pgctl.ExitCode))" }
+            Write-Host "SMOKE PHASE: postgres started"
             try {
               $env:PGPASSWORD = "smokepw123"
-              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE kkr_desktop;"
+              $ready = $false
+              for ($i=0; $i -lt 15; $i++) {
+                & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -t -A -c "SELECT 1;" *> $null
+                if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+                Start-Sleep -Seconds 2
+              }
+              if (-not $ready) { throw "postgres did not accept connections" }
+              Write-Host "SMOKE PHASE: postgres accepting connections"
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE kkr_desktop;"
               if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
+              Write-Host "SMOKE PHASE: database created"
               $migs = Get-ChildItem "$pkg\db-init\*.sql" | Where-Object { $_.Name -match '^\d+' } | Sort-Object { [int]($_.Name -replace '^(\d+).*$','$1') }
               foreach ($f in $migs) {
-                & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v pos_app_password=smokepw123 -q -f $f.FullName
+                & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v pos_app_password=smokepw123 -q -f $f.FullName
                 if ($LASTEXITCODE -ne 0) { throw "migration failed: $($f.Name)" }
               }
+              Write-Host "SMOKE PHASE: migrations applied"
               # pw/pin = the app's first-login bcrypt hashes (same values the
               # shell passes at provision time) so the smoke login below is real.
-              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v 'pw=$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG' -v 'pin=$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.' -q -f "$pkg\db-init\seed-first-run.sql"
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v 'pw=$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG' -v 'pin=$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.' -q -f "$pkg\db-init\seed-first-run.sql"
               if ($LASTEXITCODE -ne 0) { throw "seed failed" }
-              $ucount = & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
+              $ucount = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
               if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
               Write-Host "SMOKE USERS OK: $ucount users seeded"
               $env:DATABASE_URL_APP = "postgres://pos_app:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:DATABASE_URL = "postgres://postgres:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:AUTH_SECRET = "smoke-secret-0123456789abcdef0123456789abcdef"
               $env:PORT = "3100"; $env:HOSTNAME = "127.0.0.1"; $env:TZ = "Asia/Karachi"
+              Write-Host "SMOKE PHASE: starting node server"
               $node = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\pos-server\apps\app" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\node.log" -RedirectStandardError "$env:RUNNER_TEMP\node-err.log"
               try {
                 $ok = $false
@@ -225,6 +238,10 @@ jobs:
                 Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
               }
             } finally {
+              Write-Host "----- pg.log (last 30 lines) -----"
+              Get-Content "$env:RUNNER_TEMP\pg.log" -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+              Write-Host "----- pgctl-err.log -----"
+              Get-Content "$env:RUNNER_TEMP\pgctl-err.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
               & "$pkg\postgres\bin\pg_ctl.exe" -D $data stop -m immediate
             }
           } 2>&1 | Tee-Object -FilePath $log
@@ -234,8 +251,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.16
-          path: installer/kkr-desktop-pos-setup-0.1.16.exe
+          name: kkr-desktop-pos-setup-0.1.17
+          path: installer/kkr-desktop-pos-setup-0.1.17.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -250,18 +267,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-0.1.16.exe"
+          $exe = "installer/kkr-desktop-pos-setup-0.1.17.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "0.1.16"
+            version = "0.1.17"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.16.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.17.exe"
               }
             }
           }
@@ -271,9 +288,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-0.1.16
+          name: kkr-desktop-update-0.1.17
           path: |
-            installer/kkr-desktop-pos-setup-0.1.16.exe.sig
+            installer/kkr-desktop-pos-setup-0.1.17.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -310,11 +327,11 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git fetch origin build-status 2>/dev/null
-          git checkout -B build-status origin/build-status 2>/dev/null || git checkout --orphan build-status
+          git fetch origin build-status || true
+          git checkout -B build-status origin/build-status || git checkout --orphan build-status
           cp /tmp/build-status.txt build-status.txt
           git add build-status.txt
-          git commit -m "build status: ${{ job.status }} (${{ github.ref }})" 2>/dev/null
-          git push origin build-status 2>/dev/null || { git fetch origin build-status && git rebase origin/build-status && git push origin build-status; }
+          git commit -m "build status: ${{ job.status }} (${{ github.ref }})" || true
+          git push origin build-status || git push --force origin build-status
           true
         continue-on-error: true
