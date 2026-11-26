@@ -234,3 +234,10 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - main.rs: startup update check (20s bound, before sidecars; install → exit, installer relaunches). .nsi: perUser install (LOCALAPPDATA/HKCU, no UAC) + taskkill running instance + relaunch on silent run.
 - Version 0.1.2 (fix + updater). Owner installs 0.1.2 (skip 0.1.1; 0.1.1 = fallback). Run #7.
 - STILL TO DO before first published update (0.1.3+): (1) owner pastes TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD into repo Actions secrets (values from local/ files — give him the values + steps when fresh); (2) workflow sign step (tauri signer sign) + latest.json generation; (3) VPS hosting: /desktop-updates/ static dir + Caddy handle + upload step (or manual upload via SSH); (4) test: publish a dummy 0.1.3 and watch 0.1.2 auto-update on the till PC.
+
+## VPS update-hosting recon (Nov 26 ~05:05 PKT, read-only)
+- asanaipos.com Caddy block: handle /api/leads* → leads-api:3001; catch-all → web:80 (lb_try 30s). To serve /desktop-updates/*: add a handle block BEFORE the catch-all + `caddy reload` (zero-downtime). Preferred: tiny nginx:alpine container serving /opt/desktop-updates (no Caddy volume changes, no recreate). Do this AFTER 0.1.2 is confirmed working on the owner's PC — not tonight's critical path.
+
+## Tablet LAN access (Nov 26 ~05:05 PKT, owner asked "tablet kasy connect krni")
+- Gap found: Node sidecar bound 127.0.0.1 only → tablets could not reach the till. Fix: HOSTNAME=0.0.0.0 (LAN bind). Cookie check: lib/auth.ts secure = (COOKIE_SECURE==="true"); unset → http LAN login works. Version 0.1.3, run #8. Owner installs 0.1.3 (skip 0.1.1/0.1.2).
+- Tablet flow: same Wi-Fi/router as till PC (no internet needed) → tablet browser opens http://<till-pc-ip>:3000 → waiter login. First run: Windows Firewall "Allow access" dialog for node.exe → Allow (Private). Till IP can change (router DHCP) → recommend DHCP reservation on the router (owner step, guide when ready); AsanHub discovery remains the long-term answer.

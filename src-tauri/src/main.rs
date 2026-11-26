@@ -565,7 +565,11 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         .arg(&server_js)
         .current_dir(&pos_server_dir)
         .env("PORT", port.to_string())
-        .env("HOSTNAME", "127.0.0.1")
+        // Bind all interfaces so waiter tablets on the restaurant LAN
+        // (same Wi-Fi/router, no internet needed) can open the POS at
+        // http://<till-pc-ip>:3000. The Tauri window itself still uses
+        // 127.0.0.1. Windows Firewall asks once on first run — Allow it.
+        .env("HOSTNAME", "0.0.0.0")
         .env("NODE_ENV", "production")
         .env("DATABASE_URL", &db_url)
         .env("DATABASE_URL_APP", &db_url_app)
