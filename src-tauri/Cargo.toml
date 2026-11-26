@@ -1,6 +1,6 @@
 [package]
 name = "kkr-desktop-pos"
-version = "0.1.14"
+version = "0.1.15"
 description = "KKR Desi Restaurant POS — totally offline Windows desktop app (Tauri v2 shell + Node + Postgres sidecars)"
 authors = ["AsanTech (Pvt) Ltd"]
 edition = "2021"

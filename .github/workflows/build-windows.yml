@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.14.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.15.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -167,6 +167,7 @@ jobs:
       # initdb failures) in CI instead of on the owner's PC.
       - name: Smoke test sidecars
         id: smoke
+        timeout-minutes: 25
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\smoke.log"
@@ -213,7 +214,7 @@ jobs:
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
-                $login = Invoke-WebRequest -Uri "http://127.0.0.1:3100/api/auth/login" -Method POST -Body $loginBody -ContentType "application/json" -UseBasicParsing
+                $login = Invoke-WebRequest -Uri "http://127.0.0.1:3100/api/auth/login" -Method POST -Body $loginBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 30
                 if ($login.StatusCode -ne 200) { throw "login POST returned $($login.StatusCode)" }
                 Write-Host "SMOKE LOGIN OK"
                 Write-Host "SMOKE OK: DB up, migrations applied, login 200, CSS present, owner login POST 200"
@@ -230,8 +231,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.14
-          path: installer/kkr-desktop-pos-setup-0.1.14.exe
+          name: kkr-desktop-pos-setup-0.1.15
+          path: installer/kkr-desktop-pos-setup-0.1.15.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -246,18 +247,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-0.1.14.exe"
+          $exe = "installer/kkr-desktop-pos-setup-0.1.15.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "0.1.14"
+            version = "0.1.15"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.14.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.15.exe"
               }
             }
           }
@@ -267,9 +268,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-0.1.14
+          name: kkr-desktop-update-0.1.15
           path: |
-            installer/kkr-desktop-pos-setup-0.1.14.exe.sig
+            installer/kkr-desktop-pos-setup-0.1.15.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 

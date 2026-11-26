@@ -292,3 +292,11 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Fetched `origin/build-status` at ~23:57 PKT Nov 26 and again after 5 min at 00:02 PKT Nov 27 (2026-11-26 19:02:12 UTC). Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00.
 - Run #15 (v0.1.10, commit 6849e9f, triggered ~23:40 PKT Nov 26) self-report has NOT landed yet — build-status.txt still holds run #10's v0.1.5 report. Same gap as run #13 (self-report never landed).
 - No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched. Owner can see run #15's result in the Actions tab.
+
+## Build run #20 (v0.1.14) check — 2026-11-27 00:35 PKT (scheduled check)
+- Fetched `origin/build-status` at ~00:35 PKT and again after 5 min at ~00:41 PKT Nov 27. Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00.
+- Run #20 (v0.1.14, tag v0.1.14 at commit 7614215, triggered ~00:12 PKT Nov 27) self-report has NOT landed yet — build-status.txt still holds run #10's v0.1.5 report. Same gap as runs #13/#15 (self-report never landed).
+- No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched. Owner can see run #20's result in the Actions tab. Owner must NOT install 0.1.10–0.1.13.
+
+## Build #20 (v0.1.14) recheck — 2026-11-27 ~01:00 PKT
+Checked build-status branch twice (00:56 PKT and again after a 5-minute wait). Both reads show only the OLD report: ref refs/tags/v0.1.5, build-status: success (run 45729291409, 2026-11-26 01:02 UTC). Run #20's self-report (refs/tags/v0.1.14) has NOT landed yet — build likely still running or the report step has not pushed. Owner can see run #20 live in the Actions tab: https://github.com/asantechpvt-eng/kr-desktop-app/actions. No code changed, nothing re-triggered, live (pos.kkrrestaurant.com) untouched.
