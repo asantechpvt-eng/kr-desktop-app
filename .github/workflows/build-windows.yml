@@ -177,7 +177,10 @@ jobs:
             "smokepw123" | Out-File -Encoding ascii "$env:RUNNER_TEMP\pw.txt"
             & "$pkg\postgres\bin\initdb.exe" -D $data -U postgres --pwfile="$env:RUNNER_TEMP\pw.txt" --encoding=UTF8 --locale=C --auth=md5
             if ($LASTEXITCODE -ne 0) { throw "initdb failed" }
-            & "$pkg\postgres\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\pg.log" -o "-p 55432" start
+            # pg_ctl output MUST go to a file, never the pipeline: the
+            # postmaster inherits the pipe handle and PowerShell then waits
+            # forever for EOF (runs #20/#21 hung here after "server started").
+            & "$pkg\postgres\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\pg.log" -o "-p 55432" start *> "$env:RUNNER_TEMP\pgctl.log"
             if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed" }
             try {
               $env:PGPASSWORD = "smokepw123"

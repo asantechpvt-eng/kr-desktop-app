@@ -300,3 +300,8 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 
 ## Build #20 (v0.1.14) recheck — 2026-11-27 ~01:00 PKT
 Checked build-status branch twice (00:56 PKT and again after a 5-minute wait). Both reads show only the OLD report: ref refs/tags/v0.1.5, build-status: success (run 45729291409, 2026-11-26 01:02 UTC). Run #20's self-report (refs/tags/v0.1.14) has NOT landed yet — build likely still running or the report step has not pushed. Owner can see run #20 live in the Actions tab: https://github.com/asantechpvt-eng/kr-desktop-app/actions. No code changed, nothing re-triggered, live (pos.kkrrestaurant.com) untouched.
+
+## Build run #21 (v0.1.15) check — 2026-11-27 01:45 PKT (scheduled check)
+- Fetched `origin/build-status` at ~01:40 PKT and again after 5 min at 01:45 PKT Nov 27 (2026-11-26 20:45:39 UTC). Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00, steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success upload=success.
+- Run #21 (v0.1.15, tag v0.1.15 at commit 1ad1e2b, triggered ~01:20 PKT Nov 27) self-report has NOT landed yet — build-status.txt still holds run #10's v0.1.5 report. Same gap as runs #13/#15/#20 (self-report never landed).
+- No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched. Owner can see run #21's result in the Actions tab. Owner must NOT install 0.1.10–0.1.14.
