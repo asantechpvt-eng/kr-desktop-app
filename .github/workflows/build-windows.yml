@@ -44,13 +44,23 @@ jobs:
         with:
           node-version: 20
 
+      # Prebuilt npm CLI (seconds) instead of `cargo install tauri-cli`
+      # (15-19 min compile on every run — the main reason builds were slow).
       - name: Install Tauri CLI
         id: tauri_cli
-        run: cargo install tauri-cli --version "^2.0" --locked
+        run: npm install -g @tauri-apps/cli@^2
 
       - name: Clone POS repo (private — needs POS_REPO_TOKEN)
         id: clone_pos
         run: git clone https://x-access-token:${{ secrets.POS_REPO_TOKEN }}@github.com/asantechpvt-eng/asantech-pos.git pos-repo
+
+      - name: Cache POS node_modules
+        uses: actions/cache@v4
+        with:
+          path: pos-repo/apps/app/node_modules
+          key: pos-npm-${{ hashFiles('pos-repo/apps/app/package-lock.json') }}
+          restore-keys: |
+            pos-npm-
 
       - name: Build POS standalone server
         id: pos_build
@@ -63,6 +73,17 @@ jobs:
           npm run build 2>&1 | Tee-Object -FilePath $log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Cache Rust build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src-tauri/target
+          key: rust-${{ hashFiles('src-tauri/Cargo.toml') }}
+          restore-keys: |
+            rust-
+
       # --no-bundle: compile the .exe only. Tauri's own NSIS bundler is
       # skipped on purpose — installer/kkr-desktop-setup.nsi builds the
       # real installer (it packages the Node/Postgres/POS sidecars).
@@ -72,7 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\tauri-build.log"
-          cargo tauri build --no-bundle 2>&1 | Tee-Object -FilePath $log
+          tauri build --no-bundle 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage installer package
