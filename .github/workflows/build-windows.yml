@@ -183,7 +183,7 @@ jobs:
             # -Wait hung run #24 (WaitForExit blocks on redirected handles
             # the postmaster holds). Launch detached; readiness is polled
             # with psql below. pg_ctl -w -t 60 still bounds server startup.
-            $pgctl = Start-Process -FilePath "$pkg\postgres\bin\pg_ctl.exe" -ArgumentList @("-D", $data, "-l", "$env:RUNNER_TEMP\pg.log", "-o", '"-p 55432"'  # Start-Process joins args with spaces unquoted; without the inner quotes pg_ctl sees mode "55432" (run #25), "-w", "-t", "60", "start") -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\pgctl-out.log" -RedirectStandardError "$env:RUNNER_TEMP\pgctl-err.log"
+            $pgctl = Start-Process -FilePath "$pkg\postgres\bin\pg_ctl.exe" -ArgumentList @("-D", $data, "-l", "$env:RUNNER_TEMP\pg.log", "-o", '"-p 55432"', "-w", "-t", "60", "start") -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\pgctl-out.log" -RedirectStandardError "$env:RUNNER_TEMP\pgctl-err.log"
             Write-Output "SMOKE PHASE: pg_ctl launched"
             try {
               $env:PGPASSWORD = "smokepw123"
