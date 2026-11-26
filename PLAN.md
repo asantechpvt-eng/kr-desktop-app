@@ -276,3 +276,8 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Bug C: tauri.conf.json windows[0].url = http://127.0.0.1:3000 → webview loaded the dead URL at startup (Edge refused page) instead of the splash. Fix: url removed; splash first, navigate only when ready.
 - Bug D: data dir is %APPDATA%\com.asantech.kkr-desktop (Tauri identifier), NOT %APPDATA%\KKR Desktop POS — my instructions + splash message + sync-engine path all pointed at the wrong folder. All fixed.
 - sidecars.log also showed two app instances running at once (double launch) — single-instance guard is a later improvement.
+
+## Build run #13 (v0.1.8) check — 2026-11-26 22:25 PKT (scheduled check)
+- Fetched `origin/build-status` at 22:25 PKT and again after 5 min (~22:31 PKT). Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00.
+- Neither run #12 (v0.1.7) nor run #13 (v0.1.8, commit 6fb2065, triggered ~22:07 PKT) has reported yet — build-status.txt still holds run #10's v0.1.5 report.
+- No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched.

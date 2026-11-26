@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.8.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.9.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -115,6 +115,10 @@ jobs:
             # with "Cannot find module 'next'" (owner's node-server.log,
             # Nov 26). The shell runs pos-server/apps/app/server.js.
             Copy-Item -Recurse pos-repo/apps/app/.next/standalone/* installer/package/resources/pos-server/
+            # Next standalone does NOT include .next/static (client JS/CSS) —
+            # without it the POS renders unstyled and login never hydrates
+            # (owner's 0.1.8 screenshots, Nov 26). Copy it in manually.
+            Copy-Item -Recurse pos-repo/apps/app/.next/static installer/package/resources/pos-server/apps/app/.next/
             Copy-Item -Recurse pos-repo/apps/app/public installer/package/resources/pos-server/apps/app/ -ErrorAction SilentlyContinue
             # First-run provisioning: POS migrations + desktop seed. The
             # shell applies these on first start (create DB, migrations in
@@ -161,8 +165,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.8
-          path: installer/kkr-desktop-pos-setup-0.1.8.exe
+          name: kkr-desktop-pos-setup-0.1.9
+          path: installer/kkr-desktop-pos-setup-0.1.9.exe
           if-no-files-found: error
 
       # Self-report: push status + per-step outcomes (+ log tails on
