@@ -6,7 +6,7 @@ so the desktop UI never has to shell out to Node to show it.
 ## Windows (production path)
 
 ```
-%APPDATA%\KKR Desktop POS\sync-state.json
+%APPDATA%\com.asantech.kkr-desktop\sync-state.json
 ```
 
 On Windows the Tauri app writes/reads this path directly (Tauri
@@ -34,7 +34,7 @@ contract can be tested without Windows. Override with env
   "last_pull_count": 5,
   "last_error": null,
   "updated_at": "2026-11-25T04:16:22.477Z",
-  "windows_path": "%APPDATA%\\KKR Desktop POS\\sync-state.json"
+  "windows_path": "%APPDATA%\\com.asantech.kkr-desktop\\sync-state.json"
 }
 ```
 

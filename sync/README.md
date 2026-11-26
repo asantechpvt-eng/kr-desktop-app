@@ -142,7 +142,7 @@ Sources verified Nov 25, 2026 (repo HEAD `c4c292f3` era):
   `last synced: 25/11/2026, 08:15:00 (pushed 12, pulled 140)`.
   The desktop UI calls `status.mjs` (or reads `state.json` directly).
   Every sync run ALSO writes the Tauri-side file
-  `%APPDATA%\KKR Desktop POS\sync-state.json` (`last_synced`,
+  `%APPDATA%\com.asantech.kkr-desktop\sync-state.json` (`last_synced`,
   `last_push_count`, `last_pull_count`, `last_error`, `updated_at`) —
   on Linux the mirror is `tests/tauri-sync-state.json`. A failed run
   still writes the file (fresh `updated_at`) but `last_synced` does NOT

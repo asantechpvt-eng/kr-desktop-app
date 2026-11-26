@@ -25,11 +25,11 @@ export async function loadConfig(overrides = {}) {
       state: overrides.state || process.env.KKR_SYNC_STATE || file.paths?.state || "./state.json",
       backups: overrides.backups || process.env.KKR_SYNC_BACKUPS || file.paths?.backups || "../local/backups",
       // Tauri-side sync-state file (Phase 3 contract). Windows: the real
-      // path %APPDATA%\KKR Desktop POS\sync-state.json. Linux dev: mirror
+      // path %APPDATA%\com.asantech.kkr-desktop\sync-state.json. Linux dev: mirror
       // under the project dir (tests/tauri-sync-state.json) for testing.
       tauriState: overrides.tauriState || process.env.KKR_SYNC_TAURI_STATE || file.paths?.tauriState ||
         (process.platform === "win32"
-          ? path.join(process.env.APPDATA || "", "KKR Desktop POS", "sync-state.json")
+          ? path.join(process.env.APPDATA || "", "com.asantech.kkr-desktop", "sync-state.json")
           : path.resolve(DIR, "..", "..", "tests", "tauri-sync-state.json")),
     },
     // Tenant UUID for the local Postgres upserts (SET app.tenant_id + the

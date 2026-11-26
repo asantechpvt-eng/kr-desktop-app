@@ -36,7 +36,7 @@ export function formatStatus(state) {
 }
 
 // Tauri-side sync-state file (Phase 3 contract) — the file the desktop UI
-// reads. Windows: %APPDATA%\KKR Desktop POS\sync-state.json. Linux dev:
+// reads. Windows: %APPDATA%\com.asantech.kkr-desktop\sync-state.json. Linux dev:
 // mirrored under the project dir (see config paths.tauriState).
 // Written on EVERY sync run (success or failure) with a fresh updated_at;
 // last_synced advances ONLY on a successful run (a failed run must never
@@ -44,14 +44,14 @@ export function formatStatus(state) {
 // the Tauri side expects); state.json keeps its camelCase lastSyncedAt.
 export async function writeTauriSyncState(tauriStatePath, state) {
   const payload = {
-    app: "KKR Desktop POS",
+    app: "com.asantech.kkr-desktop",
     schema: 1,
     last_synced: state.lastSyncedAt ?? null,
     last_push_count: state.lastPushCount ?? 0,
     last_pull_count: state.lastPullCount ?? 0,
     last_error: state.lastError ?? null,
     updated_at: new Date().toISOString(),
-    windows_path: "%APPDATA%\\KKR Desktop POS\\sync-state.json",
+    windows_path: "%APPDATA%\\com.asantech.kkr-desktop\\sync-state.json",
   };
   await mkdir(path.dirname(tauriStatePath), { recursive: true });
   await writeFile(tauriStatePath, JSON.stringify(payload, null, 2) + "\n", "utf8");

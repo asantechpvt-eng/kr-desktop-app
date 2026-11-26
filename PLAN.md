@@ -261,3 +261,18 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Also: Windows workflow self-report (pwsh) silently never landed for runs #6/#7 (branch still showed run #5 at 05:28) — rewritten in bash with the Android workflow's proven pattern (fetch origin/build-status, checkout -B from it, push with rebase-retry). Android push got the same retry.
 - Tablet build run 2 ALSO failed (45727571710): real cause was missing gradle.properties (android.useAndroidX) — run 1's failure was the same, not Gradle 9. Added tablet-app/gradle.properties; re-triggered.
 - Owner told: stop the looping app from Task Manager, do NOT install 0.1.4 (has the flashing bug), wait for 0.1.5.
+
+## Build run #10 (v0.1.5) check — 2026-11-26 06:15 PKT (scheduled check)
+- Run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409 (tag v0.1.5)
+- Report at: 2026-11-26 01:02:26 +00:00 (06:02 PKT Nov 26)
+- build-status: success
+- steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success upload=success
+- .exe built — artifact `kkr-desktop-pos-setup-0.1.5` in Actions run Artifacts. Live untouched.
+
+## 0.1.5 first-run failure on owner's PC — root causes from his logs (Nov 26 ~21:25 PKT)
+- Owner sent sidecars.log + node-server.log (and, by mistake, pg-password.txt + auth-secret.txt — deleted from my workspace unread; told him never to send those).
+- Bug A: node-server.log "Cannot find module 'next'" — the stage step copied only server.js + .next + public, NOT standalone/node_modules. Local proof used the full tree, so it never showed. Fix (0.1.6): stage the FULL standalone tree; shell runs pos-server/apps/app/server.js with cwd pos-server/apps/app.
+- Bug B: initdb exit 1 — 0.1.5 created postgres.log INSIDE the data dir before initdb → "exists but is not empty". Fix: initdb output → postgres-init.log in the app data root.
+- Bug C: tauri.conf.json windows[0].url = http://127.0.0.1:3000 → webview loaded the dead URL at startup (Edge refused page) instead of the splash. Fix: url removed; splash first, navigate only when ready.
+- Bug D: data dir is %APPDATA%\com.asantech.kkr-desktop (Tauri identifier), NOT %APPDATA%\KKR Desktop POS — my instructions + splash message + sync-engine path all pointed at the wrong folder. All fixed.
+- sidecars.log also showed two app instances running at once (double launch) — single-instance guard is a later improvement.

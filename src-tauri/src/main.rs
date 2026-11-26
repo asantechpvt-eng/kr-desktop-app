@@ -7,7 +7,7 @@
 //            unapplied migrations (resources/db-init/*.sql), apply the
 //            idempotent first-run seed. First run only takes minutes;
 //            later runs skip everything already applied.
-//        (c) Node sidecar      (resources/node/node.exe + resources/pos-server/server.js,
+//        (c) Node sidecar      (resources/node/node.exe + resources/pos-server/apps/app/server.js,
 //                               the Next.js standalone server, on 127.0.0.1:3000)
 //        (d) AsanHub/AsanPrint (resources/asanprint/AsanPrint.exe) — ONLY if present.
 //   2. Waits until the Node server answers on 127.0.0.1:3000, then shows the
@@ -17,7 +17,7 @@
 //   3. On exit, stops every sidecar it started (pg_ctl stop for Postgres,
 //      process kill for Node / AsanPrint) so nothing is left running.
 //   4. Exposes two commands to the UI:
-//        get_last_synced  — reads %APPDATA%/KKR Desktop POS/sync-state.json
+//        get_last_synced  — reads %APPDATA%/com.asantech.kkr-desktop/sync-state.json
 //        open_sync_status — opens that file with its default viewer.
 //
 // Everything is local: no network call is made by this shell except the
@@ -87,7 +87,7 @@ fn pg_database() -> String {
 /// (read if present, generated + saved on first run). The till PC owner
 /// never sets or sees these — the app manages its own local database
 /// password and AUTH_SECRET so a clean install works with zero setup.
-/// Files live in %APPDATA%/KKR Desktop POS (user-private). Loopback-only
+/// Files live in %APPDATA%/com.asantech.kkr-desktop (user-private). Loopback-only
 /// threat model: the secret protects the local DB from other local apps.
 fn managed_secret(app: &AppHandle, env_key: &str, filename: &str, len: usize) -> Result<String, String> {
     if let Ok(v) = std::env::var(env_key) {
@@ -165,7 +165,7 @@ struct AppState {
     sidecars: Mutex<Sidecars>,
 }
 
-/// %APPDATA%/KKR Desktop POS/sidecars.log — set once at setup so log()
+/// %APPDATA%/com.asantech.kkr-desktop/sidecars.log — set once at setup so log()
 /// can append without an AppHandle. The owner can send this file (plus
 /// postgres.log / provision.log / node-server.log) when something fails.
 static LOG_FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -187,7 +187,7 @@ fn log(msg: &str) {
 // Paths
 // ---------------------------------------------------------------------------
 
-/// Per-user data dir: %APPDATA%/KKR Desktop POS
+/// Per-user data dir: %APPDATA%/com.asantech.kkr-desktop
 /// (Tauri app_data_dir — same folder the sync engine and logs use).
 fn data_dir(app: &AppHandle) -> PathBuf {
     app.path()
@@ -203,7 +203,7 @@ fn sync_state_path(app: &AppHandle) -> PathBuf {
 
 /// Bundled sidecar files live under the Tauri resource dir:
 ///   <install>/resources/node/node.exe
-///   <install>/resources/pos-server/server.js
+///   <install>/resources/pos-server/apps/app/server.js
 ///   <install>/resources/postgres/bin/{pg_ctl,initdb,postgres}.exe
 ///   <install>/resources/asanprint/AsanPrint.exe
 fn resource(app: &AppHandle, rel: &str) -> PathBuf {
@@ -304,11 +304,15 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         // Windows locale.
         let pwfile = data_dir.join(".initdb-pwfile.tmp");
         std::fs::write(&pwfile, &password).map_err(|e| format!("pwfile write: {e}"))?;
+        // initdb output must NOT go to a file inside the data dir:
+        // creating postgres.log there first makes the dir non-empty and
+        // initdb refuses ("exists but is not empty" — the 0.1.5 bug on
+        // the owner's PC). Log to the app data root instead.
         let init_log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&log_file)
-            .map_err(|e| format!("postgres log: {e}"))?;
+            .open(data_dir(app).join("postgres-init.log"))
+            .map_err(|e| format!("postgres init log: {e}"))?;
         let init_log_err = init_log.try_clone().map_err(|e| format!("postgres log clone: {e}"))?;
         let mut cmd = Command::new(&initdb);
         let status = no_window(&mut cmd)
@@ -596,7 +600,9 @@ fn reset_stale_cluster(app: &AppHandle, state: &State<AppState>) -> Result<(), S
 
 fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     let node_exe = resource(app, "node/node.exe");
-    let server_js = resource(app, "pos-server/server.js");
+    // Full standalone tree is staged (deps in pos-server/node_modules);
+    // the server entry keeps its monorepo path so Node resolution works.
+    let server_js = resource(app, "pos-server/apps/app/server.js");
     if !node_exe.exists() || !server_js.exists() {
         return Err(format!(
             "Node sidecar missing: expected {} and {} (build the standalone server first — docs/build-windows.md)",
@@ -621,7 +627,7 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         pg_database()
     );
     let secret = auth_secret(app)?;
-    let pos_server_dir = resource(app, "pos-server");
+    let pos_server_dir = resource(app, "pos-server/apps/app");
     let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
     let log_err = log_file
@@ -731,7 +737,7 @@ struct SyncState {
 }
 
 /// Last successful sync time, e.g. "2026-11-25T04:30:00+05:00".
-/// Reads %APPDATA%/KKR Desktop POS/sync-state.json (written by the sync
+/// Reads %APPDATA%/com.asantech.kkr-desktop/sync-state.json (written by the sync
 /// engine). Returns None when no sync has ever completed or the file is
 /// missing/unreadable — the UI shows "Abhi tak sync nahi hua" in that case.
 #[tauri::command]
@@ -833,7 +839,7 @@ fn main() {
                         // Stay on the splash and say plainly what to send.
                         let _ = window.eval(
                             "var el=document.getElementById('status');\
-                             if(el){el.textContent='App start nahi ho saki. Ye file bhejein: %APPDATA%\\\\KKR Desktop POS\\\\sidecars.log';}\
+                             if(el){el.textContent='App start nahi ho saki. Ye file bhejein: %APPDATA%\\\\com.asantech.kkr-desktop\\\\sidecars.log';}\
                              var sp=document.querySelector('.spin'); if(sp){sp.style.display='none';}",
                         );
                     }
