@@ -205,7 +205,13 @@ jobs:
                 if (-not $ok) { throw "login page did not come up" }
                 $css = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-Object -First 1
                 if (-not $css) { throw "no CSS in .next/static (unstyled UI bug)" }
-                Write-Host "SMOKE OK: DB up, migrations applied, login 200, CSS present"
+                # Real login against the seeded owner — the exact step that
+                # failed on the owner's PC. 200 or the build fails.
+                $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
+                $login = Invoke-WebRequest -Uri "http://127.0.0.1:3100/api/auth/login" -Method POST -Body $loginBody -ContentType "application/json" -UseBasicParsing
+                if ($login.StatusCode -ne 200) { throw "login POST returned $($login.StatusCode)" }
+                Write-Host "SMOKE LOGIN OK"
+                Write-Host "SMOKE OK: DB up, migrations applied, login 200, CSS present, owner login POST 200"
               } finally {
                 Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
               }
