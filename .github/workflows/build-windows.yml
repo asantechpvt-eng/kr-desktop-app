@@ -161,6 +161,60 @@ jobs:
           & $makensis kkr-desktop-setup.nsi 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Smoke test: boot the STAGED sidecars exactly like the app does
+      # (initdb -> migrations -> seed -> node -> /login 200 + CSS present).
+      # Catches first-run bugs (missing node_modules, missing .next/static,
+      # initdb failures) in CI instead of on the owner's PC.
+      - name: Smoke test sidecars
+        id: smoke
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\smoke.log"
+          & {
+            $pkg = (Resolve-Path "installer/package/resources").Path
+            $data = "$env:RUNNER_TEMP\smoke-pgdata"
+            "smokepw123" | Out-File -Encoding ascii "$env:RUNNER_TEMP\pw.txt"
+            & "$pkg\postgres\bin\initdb.exe" -D $data -U postgres --pwfile="$env:RUNNER_TEMP\pw.txt" --encoding=UTF8 --locale=C --auth=md5
+            if ($LASTEXITCODE -ne 0) { throw "initdb failed" }
+            & "$pkg\postgres\bin\pg_ctl.exe" -D $data -l "$env:RUNNER_TEMP\pg.log" -o "-p 55432" start
+            if ($LASTEXITCODE -ne 0) { throw "pg_ctl start failed" }
+            try {
+              $env:PGPASSWORD = "smokepw123"
+              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE kkr_desktop;"
+              if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
+              $migs = Get-ChildItem "$pkg\db-init\*.sql" | Where-Object { $_.Name -match '^\d+' } | Sort-Object { [int]($_.Name -replace '^(\d+).*$','$1') }
+              foreach ($f in $migs) {
+                & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v pos_app_password=smokepw123 -q -f $f.FullName
+                if ($LASTEXITCODE -ne 0) { throw "migration failed: $($f.Name)" }
+              }
+              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -f "$pkg\db-init\seed-first-run.sql"
+              if ($LASTEXITCODE -ne 0) { throw "seed failed" }
+              $env:DATABASE_URL_APP = "postgres://pos_app:smokepw123@127.0.0.1:55432/kkr_desktop"
+              $env:DATABASE_URL = "postgres://postgres:smokepw123@127.0.0.1:55432/kkr_desktop"
+              $env:AUTH_SECRET = "smoke-secret-0123456789abcdef0123456789abcdef"
+              $env:PORT = "3100"; $env:HOSTNAME = "127.0.0.1"; $env:TZ = "Asia/Karachi"
+              $node = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\pos-server\apps\app" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\node.log" -RedirectStandardError "$env:RUNNER_TEMP\node-err.log"
+              try {
+                $ok = $false
+                for ($i=0; $i -lt 45; $i++) {
+                  try {
+                    $r = Invoke-WebRequest -Uri "http://127.0.0.1:3100/login" -UseBasicParsing -TimeoutSec 5
+                    if ($r.StatusCode -eq 200) { $ok = $true; break }
+                  } catch { Start-Sleep -Seconds 2 }
+                }
+                if (-not $ok) { throw "login page did not come up" }
+                $css = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-Object -First 1
+                if (-not $css) { throw "no CSS in .next/static (unstyled UI bug)" }
+                Write-Host "SMOKE OK: DB up, migrations applied, login 200, CSS present"
+              } finally {
+                Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
+              }
+            } finally {
+              & "$pkg\postgres\bin\pg_ctl.exe" -D $data stop -m immediate
+            }
+          } 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload installer
         id: upload
         uses: actions/upload-artifact@v4
@@ -168,6 +222,45 @@ jobs:
           name: kkr-desktop-pos-setup-0.1.10
           path: installer/kkr-desktop-pos-setup-0.1.10.exe
           if-no-files-found: error
+
+      # Auto-update signing (runs only when the owner has pasted the two
+      # signing secrets). Produces <installer>.sig + latest.json next to
+      # the installer; uploaded as artifacts for publishing to
+      # https://asanaipos.com/desktop-updates/.
+      - name: Sign installer for auto-update
+        id: sign
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
+          $exe = "installer/kkr-desktop-pos-setup-0.1.10.exe"
+          tauri signer sign $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sig = Get-Content "$exe.sig" -Raw
+          $latest = @{
+            version = "0.1.10"
+            notes = "KKR Desktop POS update"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = @{
+              "windows-x86_64" = @{
+                signature = $sig.Trim()
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.10.exe"
+              }
+            }
+          }
+          $latest | ConvertTo-Json -Depth 5 | Out-File -Encoding utf8 installer/latest.json
+
+      - name: Upload update files
+        id: upload_update
+        uses: actions/upload-artifact@v4
+        with:
+          name: kkr-desktop-update-0.1.10
+          path: |
+            installer/kkr-desktop-pos-setup-0.1.10.exe.sig
+            installer/latest.json
+          if-no-files-found: ignore
 
       # Self-report: push status + per-step outcomes (+ log tails on
       # failure) to the `build-status` branch. Never fails the job.
@@ -186,9 +279,9 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} upload=${{ steps.upload.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
-              for f in pos-build.log tauri-build.log stage.log nsis.log; do
+              for f in pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
                   echo ""
                   echo "----- $f (last 120 lines) -----"
