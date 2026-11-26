@@ -291,7 +291,8 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         log("Postgres sidecar not bundled (resources/postgres missing) — skipping; see docs/tauri-scaffold.md");
         return Ok(());
     }
-    let data_dir = data_dir(app).join("postgres-data");
+    let app_data = data_dir(app);
+    let data_dir = app_data.join("postgres-data");
     let log_file = data_dir.join("postgres.log");
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("pg data dir: {e}"))?;
 
@@ -311,7 +312,7 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
         let init_log = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(data_dir(app).join("postgres-init.log"))
+            .open(app_data.join("postgres-init.log"))
             .map_err(|e| format!("postgres init log: {e}"))?;
         let init_log_err = init_log.try_clone().map_err(|e| format!("postgres log clone: {e}"))?;
         let mut cmd = Command::new(&initdb);
