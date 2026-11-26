@@ -1,7 +1,7 @@
 build-status: failure
-ref: refs/tags/v0.1.19
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45908928240
-at: 2026-11-26 23:18:10 +00:00
+ref: refs/tags/v0.1.20
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45910479601
+at: 2026-11-26 23:30:31 +00:00
 steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=failure upload=skipped sign=skipped
 
 ----- pos-build.log (last 120 lines) -----
@@ -134,8 +134,8 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling cookie v0.18.3
    Compiling dpi v0.1.2
    Compiling flate2 v1.1.11
-   Compiling block-buffer v0.12.1
    Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
    Compiling miniz_oxide v0.8.9
    Compiling fdeflate v0.3.7
    Compiling tauri v2.12.7
@@ -153,30 +153,30 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling tauri-plugin v2.7.4
    Compiling http-body v1.1.0
    Compiling futures-macro v0.3.34
-   Compiling tauri-runtime v2.12.4
-   Compiling rustls v0.23.46
-   Compiling httparse v1.10.1
-   Compiling byteorder v1.5.0
    Compiling slab v0.4.12
+   Compiling httparse v1.10.1
    Compiling cpufeatures v0.3.1
    Compiling wry v0.57.4
+   Compiling tauri-runtime v2.12.4
+   Compiling rustls v0.23.46
    Compiling futures-task v0.3.34
+   Compiling byteorder v1.5.0
+   Compiling ico v0.6.0
    Compiling futures-util v0.3.34
    Compiling sha2 v0.11.2
-   Compiling ico v0.6.0
    Compiling rustls-webpki v0.103.17
    Compiling generic-array v0.14.7
-   Compiling try-lock v0.2.5
-   Compiling unicode-segmentation v1.13.3
-   Compiling tower-service v0.3.3
    Compiling tauri-runtime-wry v2.12.5
    Compiling muda v0.20.0
+   Compiling subtle v2.6.1
    Compiling getrandom v0.3.4
    Compiling option-ext v0.2.0
-   Compiling subtle v2.6.1
-   Compiling dirs-sys v0.5.0
-   Compiling tao v0.37.3
+   Compiling tower-service v0.3.3
+   Compiling unicode-segmentation v1.13.3
+   Compiling try-lock v0.2.5
    Compiling want v0.3.2
+   Compiling tao v0.37.3
+   Compiling dirs-sys v0.5.0
    Compiling vswhom v0.1.0
    Compiling tauri-codegen v2.7.6
    Compiling softbuffer v0.4.8
@@ -186,8 +186,8 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling serialize-to-javascript-impl v0.1.2
    Compiling windows_x86_64_msvc v0.53.1
    Compiling atomic-waker v1.1.2
-   Compiling serialize-to-javascript v0.1.2
    Compiling hyper v1.13.0
+   Compiling serialize-to-javascript v0.1.2
    Compiling embed-resource v3.0.12
    Compiling tauri-macros v2.7.6
    Compiling dirs v7.0.0
@@ -215,23 +215,23 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling hyper-rustls v0.27.10
    Compiling windows-targets v0.53.5
    Compiling tower-http v0.6.11
-   Compiling crypto-common v0.1.7
    Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
    Compiling rustls-platform-verifier v0.7.1
    Compiling http-body-util v0.1.5
    Compiling multiversion_no_op v1.0.0
    Compiling typed-path v0.13.0
    Compiling simdutf8 v0.1.5
    Compiling core_detect v1.0.0
-   Compiling zip v9.8.2
    Compiling tempfile v3.27.0
+   Compiling zip v9.8.2
    Compiling reqwest v0.13.5
    Compiling digest v0.10.7
    Compiling windows-sys v0.60.2
-   Compiling kkr-desktop-pos v0.1.19 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
+   Compiling kkr-desktop-pos v0.1.20 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
    Compiling open v5.4.5
-   Compiling shared_child v1.1.2
    Compiling os_pipe v1.2.3
+   Compiling shared_child v1.1.2
    Compiling cpufeatures v0.2.17
    Compiling minisign-verify v0.3.0
    Compiling sha2 v0.10.9
@@ -245,7 +245,7 @@ warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use ta
     = note: `#[warn(deprecated)]` on by default
 
 warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
-    Finished `release` profile [optimized] target(s) in 6m 58s
+    Finished `release` profile [optimized] target(s) in 4m 56s
        Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
 
 ----- stage.log (last 120 lines) -----
@@ -254,10 +254,10 @@ warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
 
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
-d----          11/26/2026 11:15 PM                node
-d----          11/26/2026 11:15 PM                pos-server
-d----          11/26/2026 11:15 PM                postgres
-d----          11/26/2026 11:15 PM                db-init
+d----          11/26/2026 11:28 PM                node
+d----          11/26/2026 11:28 PM                pos-server
+d----          11/26/2026 11:28 PM                postgres
+d----          11/26/2026 11:28 PM                db-init
 
 
 ----- nsis.log (last 120 lines) -----
@@ -266,7 +266,7 @@ Processing script file: "kkr-desktop-setup.nsi" (ACP)
 
 Processed 1 file, writing output (x86-unicode):
 
-Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-0.1.19.exe"
+Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-0.1.20.exe"
 Install: 1 page (64 bytes), 1 section (2072 bytes), 8990 instructions (251720 bytes), 5406 strings (407432 bytes), 1 language table (230 bytes).
 Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 59 instructions (1652 bytes), 96 strings (2798 bytes), 1 language table (250 bytes).
 Datablock optimizer saved 1106 KiB (~0.4%).
@@ -277,7 +277,7 @@ EXE header size:               51200 / 38912 bytes
 Install code:                          (661982 bytes)
 Install data:                          (257402742 bytes)
 Uninstall code+data:                   (21328 bytes)
-Compressed data:            54722063 / 258086052 bytes
-CRC (0xF0022671):                  4 / 4 bytes
+Compressed data:            54731077 / 258086052 bytes
+CRC (0xC5B41A57):                  4 / 4 bytes
 
-Total size:                 54773267 / 258124968 bytes (21.2%)
+Total size:                 54782281 / 258124968 bytes (21.2%)
