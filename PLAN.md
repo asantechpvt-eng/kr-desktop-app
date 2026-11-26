@@ -249,3 +249,8 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 
 ## Tablet build run 1 FAILED (Nov 26 ~05:10 PKT, run 45726693222)
 - build_apk=failure after 1m6s; dependency-resolution stack trace; log shows Gradle 9.9.1 (setup-gradle latest) vs AGP 8.5.2 (needs Gradle 8.x). Fix: pin gradle-version 8.9 + report now includes the "What went wrong" block. Re-triggered as tablet-v0.1.0 (tag moved).
+
+## Run #7 (0.1.2) FAILED — invalid installMode (Nov 26 ~05:21 PKT, run 45725512471)
+- Owner's screenshot: "Build Tauri shell" failed in 0s — tauri.conf.json `bundle.windows.nsis.installMode: "perUser"` is NOT a valid Tauri v2 value (valid: currentUser/perMachine/both). My error in the 0.1.2 change. Run #8 (0.1.3) has the same config → will fail the same way. Run #6 (0.1.1, no such change) unaffected.
+- Fix: installMode → "currentUser" (matches the per-user .nsi). Version 0.1.4, run #9. Owner installs 0.1.4.
+- Note: "Install Tauri CLI" step took 19m39s in run #7 (cargo install from source) — total build time is drifting up (~22-30 min).
