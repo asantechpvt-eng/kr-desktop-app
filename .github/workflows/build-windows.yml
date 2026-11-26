@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.13.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.14.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -187,8 +187,13 @@ jobs:
                 & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v pos_app_password=smokepw123 -q -f $f.FullName
                 if ($LASTEXITCODE -ne 0) { throw "migration failed: $($f.Name)" }
               }
-              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -f "$pkg\db-init\seed-first-run.sql"
+              # pw/pin = the app's first-login bcrypt hashes (same values the
+              # shell passes at provision time) so the smoke login below is real.
+              & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v 'pw=$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG' -v 'pin=$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.' -q -f "$pkg\db-init\seed-first-run.sql"
               if ($LASTEXITCODE -ne 0) { throw "seed failed" }
+              $ucount = & "$pkg\postgres\bin\psql.exe" -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
+              if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
+              Write-Host "SMOKE USERS OK: $ucount users seeded"
               $env:DATABASE_URL_APP = "postgres://pos_app:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:DATABASE_URL = "postgres://postgres:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:AUTH_SECRET = "smoke-secret-0123456789abcdef0123456789abcdef"
@@ -225,8 +230,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.13
-          path: installer/kkr-desktop-pos-setup-0.1.13.exe
+          name: kkr-desktop-pos-setup-0.1.14
+          path: installer/kkr-desktop-pos-setup-0.1.14.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -241,18 +246,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-0.1.13.exe"
+          $exe = "installer/kkr-desktop-pos-setup-0.1.14.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "0.1.13"
+            version = "0.1.14"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.13.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.14.exe"
               }
             }
           }
@@ -262,9 +267,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-0.1.13
+          name: kkr-desktop-update-0.1.14
           path: |
-            installer/kkr-desktop-pos-setup-0.1.13.exe.sig
+            installer/kkr-desktop-pos-setup-0.1.14.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
