@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">KKR POS</string>
+    <string name="setup_title">Till PC se connect karein</string>
+    <string name="setup_hint">Till PC ka address (maslan 192.168.1.11)</string>
+    <string name="setup_connect">Connect</string>
+    <string name="error_title">Till se connect nahi ho raha</string>
+    <string name="error_body">Wi-Fi check karein — tablet aur till PC aik hi Wi-Fi par honay chahiyein.</string>
+    <string name="retry">Dobara try karein</string>
+    <string name="change_address">Address badlein</string>
+</resources>

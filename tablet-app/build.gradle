@@ -1,0 +1,7 @@
+// KKR Tablet POS — Android app for waiter/section/cashier tablets.
+// Loads the POS from the till PC over the restaurant LAN (no internet,
+// no browser). Built on GitHub Actions (see .github/workflows/build-android.yml).
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+    id 'org.jetbrains.kotlin.android' version '2.0.20' apply false
+}
