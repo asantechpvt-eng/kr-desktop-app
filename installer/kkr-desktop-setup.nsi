@@ -82,6 +82,10 @@ Section "Install" SecInstall
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+  ; AUTOSTART (owner, Nov 27): the app opens by itself when the PC
+  ; turns on — a shortcut in the per-user Startup folder. The cashier
+  ; only has to switch the PC on.
+  CreateShortcut "$SMSTARTUP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
 
   ; ONE-CLICK: always open the app when installing finishes — fresh
   ; install and auto-update alike. The installer then closes itself
@@ -100,6 +104,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
   Delete "$DESKTOP\${APP_NAME}.lnk"
+  Delete "$SMSTARTUP\${APP_NAME}.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
   DeleteRegKey HKCU "Software\${APP_NAME}"
   RMDir "$INSTDIR"
