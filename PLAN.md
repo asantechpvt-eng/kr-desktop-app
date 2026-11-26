@@ -227,3 +227,10 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Initial login (owner changes after first login): owner@kkr.local / KkrOwner123! / PIN 1234. Seed: tenant Kazim Khan Restaurant (slug kkr), Main Branch, owner role+user, GST 18%, 8% dine-in service charge, Cash+Card. No test menu items.
 - Workflow: stage step now copies pos-repo/infra/db/init/*.sql + db-init/seed-first-run.sql into resources/db-init/. Version 0.1.1 everywhere; tag v0.1.1 → run #6.
 - Owner must CLEAN-reinstall: uninstall 0.1.0 + delete %APPDATA%\KKR Desktop POS (broken first-run state, no real data in it) + install 0.1.1.
+
+## Auto-update (Nov 26 ~05:00 PKT, owner: "wo b kr do")
+- Signing keypair generated (npx @tauri-apps/cli signer generate). Private key + password: local/updater-private.key + local/updater-key-password.txt (mode 600, gitignored, NEVER in git). Public key baked into tauri.conf.json.
+- Endpoint: https://asanaipos.com/desktop-updates/latest.json (VPS hosting to be set up before the first published update; until then the check 404s silently and the app proceeds).
+- main.rs: startup update check (20s bound, before sidecars; install → exit, installer relaunches). .nsi: perUser install (LOCALAPPDATA/HKCU, no UAC) + taskkill running instance + relaunch on silent run.
+- Version 0.1.2 (fix + updater). Owner installs 0.1.2 (skip 0.1.1; 0.1.1 = fallback). Run #7.
+- STILL TO DO before first published update (0.1.3+): (1) owner pastes TAURI_SIGNING_PRIVATE_KEY + TAURI_SIGNING_PRIVATE_KEY_PASSWORD into repo Actions secrets (values from local/ files — give him the values + steps when fresh); (2) workflow sign step (tauri signer sign) + latest.json generation; (3) VPS hosting: /desktop-updates/ static dir + Caddy handle + upload step (or manual upload via SSH); (4) test: publish a dummy 0.1.3 and watch 0.1.2 auto-update on the till PC.

@@ -39,6 +39,7 @@ use std::{
 };
 use tauri::{AppHandle, Manager, RunEvent, State};
 use tauri_plugin_shell::ShellExt;
+use tauri_plugin_updater::UpdaterExt;
 
 // ---------------------------------------------------------------------------
 // Config (env overrides, then defaults). Ports are loopback-only by design.
@@ -201,6 +202,61 @@ fn resource(app: &AppHandle, rel: &str) -> PathBuf {
         with_resources
     } else {
         base.join(rel)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-update (checked once at startup, before any sidecar starts)
+// ---------------------------------------------------------------------------
+
+/// Check the update feed (tauri.conf.json plugins.updater.endpoints) once
+/// at startup. If a newer signed version exists, download + install it
+/// and exit — the installer relaunches the app (see the .nsi silent-run
+/// relaunch), and the new version starts its sidecars normally. Bounded
+/// to 20s so an offline till never hangs at startup; any error → proceed
+/// on the current version. Runs BEFORE sidecars start, so an update
+/// never interrupts a live till session.
+fn check_and_install_update(app: &AppHandle) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let result = tauri::async_runtime::block_on(async move {
+            let updater = handle.updater().map_err(|e| e.to_string())?;
+            updater.check().await.map_err(|e| e.to_string())
+        });
+        let _ = tx.send(result);
+    });
+    let update = match rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(Ok(Some(update))) => update,
+        Ok(Ok(None)) => {
+            log("Update check: already on the latest version");
+            return;
+        }
+        Ok(Err(e)) => {
+            log(&format!("Update check failed (continuing): {e}"));
+            return;
+        }
+        Err(_) => {
+            log("Update check timed out after 20s (continuing)");
+            return;
+        }
+    };
+    log(&format!("Update available: {} — downloading", update.version));
+    let installed = tauri::async_runtime::block_on(async move {
+        update.download_and_install(|_, _| {}, || {}).await
+    });
+    match installed {
+        Ok(()) => {
+            // On Windows the updater exits this process itself after
+            // launching the installer; exit(0) covers the case where it
+            // returns with us still alive. The installer relaunches the
+            // app (silent-run relaunch in the .nsi).
+            log("Update installed — exiting so the installer can finish");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            log(&format!("Update install failed (continuing on current version): {e}"));
+        }
     }
 }
 
@@ -654,6 +710,10 @@ fn main() {
             // the POS server answers (see below).
             std::thread::spawn(move || {
                 let state: State<AppState> = handle.state();
+                // Update check first: if a new version installs, this
+                // process exits and the installer relaunches the app —
+                // sidecars must not start underneath an update.
+                check_and_install_update(&handle);
                 if let Err(e) = start_postgres(&handle, &state) {
                     log(&format!("Postgres sidecar failed: {e}"));
                 }

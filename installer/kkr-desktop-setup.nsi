@@ -2,17 +2,19 @@
 ; Builds kkr-desktop-pos-setup.exe (the setup.exe the till PC installs).
 ;
 ; WHAT THIS INSTALLS
-;   %PROGRAMFILES%\KKR Desktop POS\
+;   %LOCALAPPDATA%\KKR Desktop POS\
 ;     kkr-desktop-pos.exe     (Tauri shell)
 ;     resources\               (Node runtime, Next.js standalone server,
-;                              Postgres binaries, AsanPrint — see below)
+;                              Postgres binaries, migrations, AsanPrint)
 ;   Desktop icon + Start Menu entry, uninstaller (Add/Remove Programs).
+;   Per-user install (no admin) so the in-app auto-updater can install
+;   new versions silently without a UAC prompt.
 ;
 ; WHAT IT DOES NOT DO
-;   - No database is created at install time. First app start runs initdb
-;     itself (see src-tauri/src/main.rs start_postgres) into
-;     %APPDATA%\KKR Desktop POS\postgres-data, and the Node sidecar runs
-;     the POS migrations against it. Nothing for the installer to do.
+;   - No database is created at install time. First app start provisions
+;     everything itself (see src-tauri/src/main.rs: initdb + create DB +
+;     migrations + first-run seed) into %APPDATA%\KKR Desktop POS.
+;     Nothing for the installer to do.
 ;   - No network access at install time. No live system is touched.
 ;
 ; BUILD (on the Windows build machine, after `cargo tauri build`):
@@ -31,15 +33,15 @@
 !define APP_NAME "KKR Desktop POS"
 !define APP_EXE "kkr-desktop-pos.exe"
 !define COMPANY "AsanTech (Pvt) Ltd"
-!define VERSION "0.1.1"
-!define INSTALL_DIR "$PROGRAMFILES\KKR Desktop POS"
+!define VERSION "0.1.2"
+!define INSTALL_DIR "$LOCALAPPDATA\KKR Desktop POS"
 !define APP_DIR ".\package"   ; packaging step assembles the files here
 
 Name "${APP_NAME} ${VERSION}"
 OutFile "kkr-desktop-pos-setup-${VERSION}.exe"
 InstallDir "${INSTALL_DIR}"
-InstallDirRegKey HKLM "Software\${APP_NAME}" "InstallDir"
-RequestExecutionLevel admin
+InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
+RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !insertmacro MUI_PAGE_WELCOME
@@ -51,17 +53,21 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_LANGUAGE "English"
 
 Section "Install" SecInstall
+  ; Close a running instance first so files can be overwritten (the
+  ; auto-updater runs this installer silently while the app is open).
+  ExecWait 'taskkill /F /IM "${APP_EXE}"'
+  Sleep 500
   SetOutPath "$INSTDIR"
   ; Main binary + sidecar resources (assembled by the packaging step).
   File "${APP_DIR}\${APP_EXE}"
   File /r "${APP_DIR}\resources"
 
   ; Remember the install location for the uninstaller / upgrades.
-  WriteRegStr HKLM "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
-  WriteRegStr HKLM "Software\${APP_NAME}" "Version" "${VERSION}"
+  WriteRegStr HKCU "Software\${APP_NAME}" "InstallDir" "$INSTDIR"
+  WriteRegStr HKCU "Software\${APP_NAME}" "Version" "${VERSION}"
 
   ; Uninstaller (shows in Add/Remove Programs).
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" \
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" \
     "DisplayName" "${APP_NAME} ${VERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}" \
     "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -76,6 +82,13 @@ Section "Install" SecInstall
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
+
+  ; Silent run = auto-update: relaunch the app after installing (the
+  ; updater exits the old process and expects the installer to bring
+  ; the new one up). Interactive installs have an empty command line.
+  ${If} $CMDLINE != ""
+    Exec '"$INSTDIR\${APP_EXE}"'
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"
@@ -88,8 +101,8 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
   Delete "$DESKTOP\${APP_NAME}.lnk"
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
-  DeleteRegKey HKLM "Software\${APP_NAME}"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+  DeleteRegKey HKCU "Software\${APP_NAME}"
   RMDir "$INSTDIR"
   ; NOTE: %APPDATA%\KKR Desktop POS (database, logs, sync state) is
   ; deliberately NOT deleted — the restaurant's data survives an uninstall.
