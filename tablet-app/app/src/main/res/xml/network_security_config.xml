@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The POS runs on the till PC over the restaurant LAN as plain HTTP
+     (no internet, no public certificate) — cleartext is required. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

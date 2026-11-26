@@ -1,0 +1,308 @@
+build-status: failure
+ref: refs/tags/v0.1.17
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45903526466
+at: 2026-11-26 22:27:37 +00:00
+steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=failure upload=skipped sign=skipped
+
+----- pos-build.log (last 120 lines) -----
+├ ƒ /api/settings/delivery-zones/[id]
+├ ƒ /api/settings/fbr
+├ ƒ /api/settings/general
+├ ƒ /api/settings/payment-methods
+├ ƒ /api/settings/payment-methods/[id]
+├ ƒ /api/settings/printers
+├ ƒ /api/settings/receipt/logo
+├ ƒ /api/settings/service-charges
+├ ƒ /api/settings/service-charges/[id]
+├ ƒ /api/settings/storefront
+├ ƒ /api/settings/subscription
+├ ƒ /api/settings/tax-profiles
+├ ƒ /api/settings/tax-profiles/[id]
+├ ƒ /api/staff
+├ ƒ /api/staff/[userId]
+├ ƒ /api/staff/[userId]/active
+├ ƒ /api/staff/[userId]/advances
+├ ƒ /api/staff/[userId]/device
+├ ƒ /api/staff/[userId]/pin
+├ ƒ /api/staff/[userId]/rider-work
+├ ƒ /api/staff/[userId]/role
+├ ƒ /api/staff/attendance
+├ ƒ /api/staff/devices
+├ ƒ /api/staff/punches/unmatched
+├ ƒ /api/storefront/[slug]
+├ ƒ /api/storefront/[slug]/order
+├ ƒ /api/till/offline-flags
+├ ƒ /api/till/orders
+├ ƒ /api/till/orders/[id]
+├ ƒ /api/till/orders/[id]/fbr-retry
+├ ƒ /api/till/orders/[id]/hold
+├ ƒ /api/till/orders/[id]/kot
+├ ƒ /api/till/orders/[id]/pay
+├ ƒ /api/till/orders/[id]/receipt
+├ ƒ /api/till/orders/[id]/resume
+├ ƒ /api/till/orders/[id]/rider
+├ ƒ /api/till/orders/[id]/void
+├ ƒ /api/till/owner-khata
+├ ƒ /api/till/owner-khata/account
+├ ƒ /api/till/self-orders
+├ ƒ /api/till/self-orders/[id]/confirm
+├ ƒ /api/till/self-orders/[id]/reject
+├ ƒ /api/till/sessions
+├ ƒ /api/till/sessions/[id]
+├ ƒ /api/till/sessions/[id]/close
+├ ƒ /api/till/sync
+├ ƒ /api/users/riders
+├ ƒ /api/users/staff
+├ ƒ /api/waiter/orders
+├ ƒ /api/waiter/orders/[id]/bill-request
+├ ƒ /api/waiter/orders/[id]/rounds
+├ ƒ /api/waiter/tables
+├ ƒ /assistant
+├ ƒ /customers
+├ ƒ /delivery
+├ ƒ /feedback
+├ ƒ /feedback/[slug]
+├ ƒ /iclock/cdata
+├ ƒ /iclock/getrequest
+├ ƒ /inventory
+├ ƒ /kds
+├ ○ /login
+├ ƒ /loyalty
+├ ƒ /menu
+├ ƒ /menu/addons
+├ ƒ /menu/categories
+├ ƒ /menu/deals
+├ ƒ /menu/discounts
+├ ƒ /menu/import
+├ ƒ /menu/items
+├ ƒ /orders
+├ ƒ /owner-dashboard
+├ ƒ /payroll
+├ ○ /pin
+├ ƒ /platform
+├ ƒ /platform/[id]
+├ ○ /platform/login
+├ ƒ /platform/onboard
+├ ƒ /platform/tenants
+├ ƒ /platform/tenants/[id]
+├ ƒ /promotions
+├ ƒ /reports
+├ ƒ /reservations
+├ ƒ /retail/counter
+├ ƒ /retail/credit
+├ ƒ /retail/dashboard
+├ ƒ /retail/day-close
+├ ƒ /retail/prices
+├ ƒ /retail/products
+├ ƒ /retail/products/import
+├ ƒ /retail/settings
+├ ƒ /retail/stock
+├ ƒ /retail/stock/labels
+├ ƒ /retail/stock/receive
+├ ƒ /retail/transfers
+├ ƒ /rider
+├ ƒ /self-orders
+├ ƒ /settings
+├ ƒ /settings/backup
+├ ƒ /settings/branches
+├ ƒ /settings/charges
+├ ƒ /settings/delivery
+├ ƒ /settings/display
+├ ƒ /settings/fbr
+├ ƒ /settings/kitchen
+├ ƒ /settings/payments
+├ ƒ /settings/receipt
+├ ƒ /settings/storefront
+├ ƒ /settings/storefront/qr
+├ ƒ /settings/storefront/qr-print
+├ ƒ /settings/taxes
+├ ƒ /staff
+├ ƒ /store/[slug]
+├ ƒ /till
+└ ƒ /waiter
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+
+
+----- tauri-build.log (last 120 lines) -----
+   Compiling ring v0.17.14
+   Compiling webview2-com-sys v0.39.1
+   Compiling tracing-attributes v0.1.31
+   Compiling zeroize_derive v1.5.0
+   Compiling version_check v0.9.5
+   Compiling crossbeam-utils v0.8.23
+   Compiling raw-window-handle v0.6.2
+   Compiling cookie v0.18.3
+   Compiling zeroize v1.9.2
+   Compiling tracing v0.1.44
+   Compiling miniz_oxide v0.9.1
+   Compiling dpi v0.1.2
+   Compiling flate2 v1.1.11
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling miniz_oxide v0.8.9
+   Compiling tauri v2.12.7
+   Compiling fdeflate v0.3.7
+   Compiling vswhom-sys v0.1.3
+   Compiling getrandom v0.2.17
+   Compiling webview2-com-macros v0.8.1
+   Compiling windows-version v0.1.7
+   Compiling const-oid v0.10.3
+   Compiling untrusted v0.9.0
+   Compiling digest v0.11.3
+   Compiling webview2-com v0.39.1
+   Compiling png v0.18.1
+   Compiling crossbeam-channel v0.5.17
+   Compiling rustls-pki-types v1.16.0
+   Compiling tauri-plugin v2.7.4
+   Compiling http-body v1.1.0
+   Compiling futures-macro v0.3.34
+   Compiling cpufeatures v0.3.1
+   Compiling futures-task v0.3.34
+   Compiling slab v0.4.12
+   Compiling byteorder v1.5.0
+   Compiling tauri-runtime v2.12.4
+   Compiling wry v0.57.4
+   Compiling rustls v0.23.46
+   Compiling httparse v1.10.1
+   Compiling ico v0.6.0
+   Compiling futures-util v0.3.34
+   Compiling sha2 v0.11.2
+   Compiling rustls-webpki v0.103.17
+   Compiling try-lock v0.2.5
+   Compiling subtle v2.6.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling tauri-runtime-wry v2.12.5
+   Compiling muda v0.20.0
+   Compiling option-ext v0.2.0
+   Compiling getrandom v0.3.4
+   Compiling tower-service v0.3.3
+   Compiling dirs-sys v0.5.0
+   Compiling tao v0.37.3
+   Compiling want v0.3.2
+   Compiling vswhom v0.1.0
+   Compiling tauri-codegen v2.7.6
+   Compiling softbuffer v0.4.8
+   Compiling keyboard-types v0.8.3
+   Compiling rustc_version v0.4.1
+   Compiling winreg v0.56.0
+   Compiling serialize-to-javascript-impl v0.1.2
+   Compiling atomic-waker v1.1.2
+   Compiling windows_x86_64_msvc v0.53.1
+   Compiling hyper v1.13.0
+   Compiling serialize-to-javascript v0.1.2
+   Compiling embed-resource v3.0.12
+   Compiling tauri-macros v2.7.6
+   Compiling dirs v7.0.0
+   Compiling window-vibrancy v0.8.1
+   Compiling constant_time_eq v0.6.2
+   Compiling futures-channel v0.3.34
+   Compiling sync_wrapper v1.0.2
+   Compiling windows-registry v0.6.1
+   Compiling serde_repr v0.1.21
+   Compiling tower-layer v0.3.3
+   Compiling ipnet v2.12.2
+   Compiling mime v0.3.18
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling tauri-winres v0.3.7
+   Compiling tokio-rustls v0.26.6
+   Compiling tauri-plugin-shell v2.6.0
+   Compiling tauri-plugin-updater v2.14.1
+   Compiling encoding_rs v0.8.44
+   Compiling cargo_toml v1.0.1
+   Compiling futures-sink v0.3.34
+   Compiling static_vcruntime v3.0.0
+   Compiling tauri-build v2.7.6
+   Compiling tokio-util v0.7.20
+   Compiling hyper-rustls v0.27.10
+   Compiling windows-targets v0.53.5
+   Compiling tower-http v0.6.11
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling http-body-util v0.1.5
+   Compiling typed-path v0.13.0
+   Compiling core_detect v1.0.0
+   Compiling multiversion_no_op v1.0.0
+   Compiling simdutf8 v0.1.5
+   Compiling tempfile v3.27.0
+   Compiling zip v9.8.2
+   Compiling reqwest v0.13.5
+   Compiling windows-sys v0.60.2
+   Compiling kkr-desktop-pos v0.1.17 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
+   Compiling open v5.4.5
+   Compiling os_pipe v1.2.3
+   Compiling shared_child v1.1.2
+   Compiling minisign-verify v0.3.0
+   Compiling tauri-plugin-single-instance v2.5.5
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+   --> src\main.rs:784:10
+    |
+784 |         .open(path.to_string_lossy().to_string(), None)
+    |          ^^^^
+    |
+    = note: `#[warn(deprecated)]` on by default
+
+warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 7m 46s
+       Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
+
+----- stage.log (last 120 lines) -----
+
+    Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d----          11/26/2026 10:24 PM                node
+d----          11/26/2026 10:24 PM                pos-server
+d----          11/26/2026 10:24 PM                postgres
+d----          11/26/2026 10:24 PM                db-init
+
+
+----- nsis.log (last 120 lines) -----
+Processing config: C:\Program Files (x86)\NSIS\nsisconf.nsh
+Processing script file: "kkr-desktop-setup.nsi" (ACP)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-0.1.17.exe"
+Install: 4 pages (256 bytes), 1 section (2072 bytes), 9303 instructions (260484 bytes), 5499 strings (410822 bytes), 1 language table (298 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 59 instructions (1652 bytes), 106 strings (3070 bytes), 1 language table (250 bytes).
+Datablock optimizer saved 1132 KiB (~0.4%).
+
+Using lzma (compress whole) compression.
+
+EXE header size:               51712 / 38912 bytes
+Install code:                          (674396 bytes)
+Install data:                          (257389824 bytes)
+Uninstall code+data:                   (21600 bytes)
+Compressed data:            54720801 / 258085820 bytes
+CRC (0x197B50CD):                  4 / 4 bytes
+
+Total size:                 54772517 / 258124736 bytes (21.2%)
+
+----- smoke.log (last 120 lines) -----
+The files belonging to this database system will be owned by user "runneradmin".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "C".
+The default text search configuration will be set to "english".
+
+Data page checksums are disabled.
+
+creating directory D:/a/_temp/smoke-pgdata ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... windows
+selecting default max_connections ... 100
+selecting default shared_buffers ... 128MB
+selecting default time zone ... UTC
+creating configuration files ... ok
+running bootstrap script ... ok
+performing post-bootstrap initialization ... ok
+syncing data to disk ... ok
+
+Success. You can now start the database server using:
+
+    ^"D^:^\a^\kr^-desktop^-app^\kr^-desktop^-app^\installer^\package^\resources^\postgres^\bin^\pg^_ctl^" -D ^"D^:^\a^\^_temp^\smoke^-pgdata^" -l logfile start
+

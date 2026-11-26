@@ -1,0 +1,84 @@
+# Builds the KKR Tablet POS Android app (APK) on GitHub Actions.
+# Triggers: push of tags `tablet-v*`, or manual workflow_dispatch.
+# Self-reports to the `build-status` branch as build-status-tablet.txt
+# (same mechanism as the Windows build — no screenshots needed).
+name: Build Tablet APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "tablet-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        id: checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        id: java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        id: gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          # AGP 8.5.2 needs Gradle 8.x — Gradle 9 breaks dependency resolution.
+          gradle-version: "8.9"
+
+      - name: Build debug APK
+        id: build_apk
+        working-directory: tablet-app
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+
+      - name: Upload APK
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: kkr-tablet-pos-debug
+          path: tablet-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      # Self-report: push status + per-step outcomes (+ log tail on
+      # failure) to the `build-status` branch. Never fails the job.
+      - name: Report build status to build-status branch
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          {
+            echo "build-status: ${{ job.status }}"
+            echo "ref: ${{ github.ref }}"
+            echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
+            echo "steps: checkout=${{ steps.checkout.outcome }} java=${{ steps.java.outcome }} gradle=${{ steps.gradle.outcome }} build_apk=${{ steps.build_apk.outcome }} upload=${{ steps.upload.outcome }}"
+            if [ "${{ job.status }}" != "success" ]; then
+              echo ""
+              echo "----- What went wrong -----"
+              grep -A 20 "What went wrong" "$RUNNER_TEMP/android-build.log" 2>/dev/null | head -40
+              echo ""
+              echo "----- android-build.log (last 120 lines) -----"
+              tail -n 120 "$RUNNER_TEMP/android-build.log" 2>/dev/null
+            fi
+          } > /tmp/build-status-tablet.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin build-status 2>/dev/null
+          git checkout -B build-status origin/build-status 2>/dev/null || git checkout --orphan build-status
+          cp /tmp/build-status-tablet.txt build-status-tablet.txt
+          git add build-status-tablet.txt
+          git commit -m "tablet build status ${{ github.run_id }}" 2>/dev/null
+          git push origin build-status 2>/dev/null || { git fetch origin build-status && git rebase origin/build-status && git push origin build-status; }
+          true

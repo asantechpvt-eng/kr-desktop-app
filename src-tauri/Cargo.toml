@@ -1,0 +1,31 @@
+[package]
+name = "kkr-desktop-pos"
+version = "0.1.17"
+description = "KKR Desi Restaurant POS — totally offline Windows desktop app (Tauri v2 shell + Node + Postgres sidecars)"
+authors = ["AsanTech (Pvt) Ltd"]
+edition = "2021"
+# NOTE: do NOT build this on the dev VM — crates.io throughput there is
+# ~3.3 KB/s and a real Tauri dependency tree takes 4–12h to download.
+# Build on a Windows PC or GitHub Actions (see docs/build-windows.md).
+# Versions below are pinned to minor releases that exist on crates.io as
+# of Nov 2026; `cargo update` on the build machine resolves the latest
+# 2.x patches and writes the real Cargo.lock there.
+
+[build-dependencies]
+tauri-build = { version = "2.2", features = [] }
+
+[dependencies]
+tauri = { version = "2.2", features = [] }
+tauri-plugin-shell = "2.0"
+tauri-plugin-updater = "2.0"
+tauri-plugin-single-instance = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+# Smaller, faster single binary for the till PC.
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+opt-level = "s"

@@ -1,0 +1,55 @@
+// Backup — before each push, pg_dump the local DB to local/backups/.
+// Keeps the last N (default 7) timestamped dumps; older ones are deleted.
+// If pg_dump / local Postgres is not present (dev/mock runs), falls back to
+// a JSON snapshot of the outbox + local store, clearly labelled
+// `.json-snapshot` so nobody mistakes it for a real pg_dump.
+// The push itself IS the cloud copy: once the server acks the ops, the
+// day's records exist on the cloud too.
+import { execFile } from "node:child_process";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export function stamp(d = new Date()) {
+  return d.toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+}
+
+export async function runBackup(cfg) {
+  const dir = cfg.paths.backups;
+  await mkdir(dir, { recursive: true });
+  const base = `kkr-local-${stamp()}`;
+  // Try real pg_dump first (production path).
+  if (cfg.localDb.password) {
+    try {
+      const target = path.join(dir, `${base}.dump`);
+      const env = { ...process.env, PGPASSWORD: cfg.localDb.password };
+      await execFileAsync("pg_dump", [
+        "-h", cfg.localDb.host, "-p", String(cfg.localDb.port),
+        "-U", cfg.localDb.user, "-d", cfg.localDb.database,
+        "-F", "c", "-f", target,
+      ], { env, timeout: 120_000 });
+      await pruneBackups(dir, cfg.keepBackups);
+      return { file: target, kind: "pg_dump" };
+    } catch (e) {
+      // pg_dump missing/failed: fall through to the JSON snapshot, but say so.
+      console.error(`[sync] pg_dump failed (${e.message?.slice(0, 120)}); taking JSON snapshot instead`);
+    }
+  }
+  // JSON snapshot fallback.
+  const snap = { takenAt: new Date().toISOString(), kind: "json-snapshot", note: "pg_dump unavailable — snapshot of outbox + local store only, NOT a full DB backup" };
+  try { snap.outbox = JSON.parse(await readFile(cfg.paths.outbox, "utf8")); } catch { snap.outbox = null; }
+  try { snap.store = JSON.parse(await readFile(cfg.paths.localStore, "utf8")); } catch { snap.store = null; }
+  const target = path.join(dir, `${base}.json-snapshot`);
+  await writeFile(target, JSON.stringify(snap, null, 2), "utf8");
+  await pruneBackups(dir, cfg.keepBackups);
+  return { file: target, kind: "json-snapshot" };
+}
+
+export async function pruneBackups(dir, keep) {
+  const files = (await readdir(dir)).filter((f) => f.startsWith("kkr-local-")).sort();
+  const excess = files.slice(0, Math.max(0, files.length - keep));
+  for (const f of excess) await rm(path.join(dir, f), { force: true });
+  return { kept: files.length - excess.length, removed: excess };
+}

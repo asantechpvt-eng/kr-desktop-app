@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KKR Desktop POS — Starting…</title>
+  <style>
+    body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
+           background: #fbf7f0; color: #3a2a12; font-family: system-ui, sans-serif; }
+    .box { text-align: center; }
+    h1 { color: #b45309; margin: 0 0 8px; }
+    p { margin: 4px 0; }
+    .spin { margin: 24px auto; width: 32px; height: 32px; border-radius: 50%;
+            border: 4px solid #e8dcc8; border-top-color: #b45309; animation: s 1s linear infinite; }
+    @keyframes s { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>KKR Desktop POS</h1>
+    <div class="spin"></div>
+    <p id="status">POS server start ho raha hai…</p>
+    <p><small>Agar ye screen 1 minute se zyada rahe to app band kar ke dobara kholein.</small></p>
+  </div>
+</body>
+</html>
