@@ -44,10 +44,10 @@ InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-!insertmacro MUI_PAGE_WELCOME
-!insertmacro MUI_PAGE_DIRECTORY
+; ONE-CLICK setup (owner, Nov 27): double-click -> installs -> app opens.
+; No wizard pages, no choices. The installer closes itself when done.
+AutoCloseWindow true
 !insertmacro MUI_PAGE_INSTFILES
-!insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
@@ -83,12 +83,11 @@ Section "Install" SecInstall
   CreateShortcut "$SMPROGRAMS\${APP_NAME}\Uninstall.lnk" "$INSTDIR\uninstall.exe"
   CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}"
 
-  ; Silent run = auto-update: relaunch the app after installing (the
-  ; updater exits the old process and expects the installer to bring
-  ; the new one up). Interactive installs have an empty command line.
-  ${If} $CMDLINE != ""
-    Exec '"$INSTDIR\${APP_EXE}"'
-  ${EndIf}
+  ; ONE-CLICK: always open the app when installing finishes — fresh
+  ; install and auto-update alike. The installer then closes itself
+  ; (AutoCloseWindow). The app's single-instance guard makes a
+  ; double-launch harmless.
+  Exec '"$INSTDIR\${APP_EXE}"'
 SectionEnd
 
 Section "Uninstall"
