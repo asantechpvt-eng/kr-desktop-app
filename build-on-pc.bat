@@ -1,0 +1,250 @@
+@echo off
+rem ============================================================================
+rem KKR Desktop POS - build the Windows installer ON THIS PC (one click)
+rem
+rem Double-click this file. It does the same work as the GitHub Actions build
+rem (.github\workflows\build-windows.yml) but locally, in a few minutes:
+rem   1. checks the tools are installed (git, node, npm, cargo, rustc, NSIS)
+rem   2. pulls the latest code for this repo
+rem   3. clones/pulls the private POS repo (pos-repo)
+rem   4. builds the POS server (npm ci + npm run build)
+rem   5. builds the Tauri shell (tauri build --no-bundle)
+rem   6. stages the app + POS server + Node + PostgreSQL + migrations
+rem   7. builds the installer with NSIS
+rem
+rem Result: installer\kkr-desktop-pos-setup-<version>.exe
+rem One-time setup guide: docs\build-on-windows-pc.md
+rem ============================================================================
+
+setlocal EnableExtensions
+cd /d "%~dp0"
+set "ROOT=%CD%"
+title KKR Desktop POS - local build
+
+echo ============================================================
+echo  KKR Desktop POS - building the installer on this PC
+echo ============================================================
+echo.
+
+rem ---------- version (read from the installer script, same as NSIS) -------
+set "VERSION="
+for /f "tokens=3" %%v in ('findstr /C:"!define VERSION" installer\kkr-desktop-setup.nsi') do set "VERSION=%%~v"
+if not defined VERSION (
+  echo [FAILED] Could not read the version from installer\kkr-desktop-setup.nsi
+  pause
+  exit /b 1
+)
+echo Version: %VERSION%
+echo.
+
+rem ---------- 1. check tools ------------------------------------------------
+set "STEP=Step 1 - Checking installed tools"
+echo [1/7] Checking installed tools ...
+
+where git >nul 2>&1
+if errorlevel 1 goto :missing_git
+where node >nul 2>&1
+if errorlevel 1 goto :missing_node
+where npm >nul 2>&1
+if errorlevel 1 goto :missing_node
+where cargo >nul 2>&1
+if errorlevel 1 goto :missing_rust
+where rustc >nul 2>&1
+if errorlevel 1 goto :missing_rust
+
+rem NSIS: PATH first, then the default install folder (same as the GitHub build)
+set "MAKENSIS="
+for /f "delims=" %%m in ('where makensis 2^>nul') do set "MAKENSIS=%%m"
+if not defined MAKENSIS if exist "%ProgramFiles(x86)%\NSIS\makensis.exe" set "MAKENSIS=%ProgramFiles(x86)%\NSIS\makensis.exe"
+if not defined MAKENSIS goto :missing_nsis
+
+git --version
+node --version
+cargo --version
+echo NSIS: %MAKENSIS%
+echo.
+
+rem ---------- 2. pull latest code for this repo -----------------------------
+set "STEP=Step 2 - Pulling latest code for this repo (git pull)"
+echo [2/7] Pulling latest code for this repo ...
+git pull
+if errorlevel 1 (
+  echo.
+  echo [WARNING] git pull failed - building with the code already on this PC.
+  echo           If GitHub asks you to sign in, complete the browser sign-in
+  echo           once ^(Git Credential Manager^), then run this file again.
+  echo.
+)
+echo.
+
+rem ---------- 3. POS repo (private) -----------------------------------------
+set "STEP=Step 3 - Getting the POS repo (pos-repo)"
+echo [3/7] Getting the POS repo ...
+if exist "pos-repo\.git" (
+  git -C pos-repo pull
+  if errorlevel 1 echo [WARNING] Could not pull the POS repo - using the copy already on this PC.
+) else (
+  echo Cloning the private POS repo - first time only ...
+  git clone https://github.com/asantechpvt-eng/asantech-pos.git pos-repo
+  if errorlevel 1 goto :pos_clone_failed
+)
+echo.
+
+rem ---------- 4. build the POS server ---------------------------------------
+set "STEP=Step 4 - Building the POS server (npm ci + npm run build)"
+echo [4/7] Building the POS server - this can take a few minutes ...
+pushd pos-repo\apps\app
+call npm ci
+if errorlevel 1 goto :fail
+call npm run build
+if errorlevel 1 goto :fail
+popd
+echo.
+
+rem ---------- 5. build the Tauri shell --------------------------------------
+set "STEP=Step 5 - Building the app shell (tauri build --no-bundle)"
+echo [5/7] Building the app shell ...
+pushd src-tauri
+where tauri >nul 2>&1
+if errorlevel 1 (
+  echo Tauri CLI not found - installing it once ...
+  call npm install -g @tauri-apps/cli@^^2
+  if errorlevel 1 goto :fail
+)
+call tauri build --no-bundle
+if errorlevel 1 goto :fail
+popd
+echo.
+
+rem ---------- 6. stage the installer package --------------------------------
+set "STEP=Step 6 - Staging the installer package"
+echo [6/7] Staging the installer package ...
+
+if not exist "pos-repo\apps\app\.next\standalone\apps\app\server.js" (
+  echo [FAILED] POS build output not found: pos-repo\apps\app\.next\standalone\apps\app\server.js
+  goto :fail
+)
+
+rem Start clean so no stale files from an older build sneak in
+if exist installer\package rmdir /s /q installer\package
+if exist installer\package goto :fail
+mkdir installer\package\resources\node
+mkdir installer\package\resources\pos-server
+mkdir installer\package\resources\postgres
+mkdir installer\package\resources\db-init
+
+copy /y src-tauri\target\release\kkr-desktop-pos.exe installer\package\ >nul
+if errorlevel 1 goto :fail
+
+rem The FULL standalone tree - traced deps live in standalone\node_modules
+xcopy /e /i /y "pos-repo\apps\app\.next\standalone\*" "installer\package\resources\pos-server\" >nul
+if errorlevel 1 goto :fail
+
+rem Next standalone does NOT include .next\static (client JS/CSS) - copy it in
+mkdir installer\package\resources\pos-server\apps\app\.next 2>nul
+xcopy /e /i /y "pos-repo\apps\app\.next\static" "installer\package\resources\pos-server\apps\app\.next\static\" >nul
+if errorlevel 1 goto :fail
+
+if exist "pos-repo\apps\app\public" xcopy /e /i /y "pos-repo\apps\app\public" "installer\package\resources\pos-server\apps\app\public\" >nul
+
+rem First-run provisioning: POS migrations + desktop seed
+copy /y "pos-repo\infra\db\init\*.sql" installer\package\resources\db-init\ >nul
+if errorlevel 1 goto :fail
+copy /y db-init\seed-first-run.sql installer\package\resources\db-init\ >nul
+if errorlevel 1 goto :fail
+
+if not exist build-cache mkdir build-cache
+
+rem Node 20.19.0 Windows x64 (same pin as the GitHub build) - download once
+if not exist "build-cache\node-v20.19.0-win-x64\node.exe" (
+  echo Downloading Node 20.19.0 - first time only ...
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri 'https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip' -OutFile 'build-cache\node.zip'; Expand-Archive -Force 'build-cache\node.zip' 'build-cache'"
+  if errorlevel 1 goto :fail
+  del build-cache\node.zip
+)
+copy /y "build-cache\node-v20.19.0-win-x64\node.exe" installer\package\resources\node\ >nul
+if errorlevel 1 goto :fail
+
+rem PostgreSQL 16.4-1 binaries (same pin as the GitHub build) - download once
+rem bin + lib + share are ALL required for postgres.exe to run
+if not exist "build-cache\pgsql\bin\postgres.exe" (
+  echo Downloading PostgreSQL 16.4-1 - first time only ...
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "Invoke-WebRequest -Uri 'https://get.enterprisedb.com/postgresql/postgresql-16.4-1-windows-x64-binaries.zip' -OutFile 'build-cache\pg.zip'; Expand-Archive -Force 'build-cache\pg.zip' 'build-cache'"
+  if errorlevel 1 goto :fail
+  del build-cache\pg.zip
+)
+xcopy /e /i /y "build-cache\pgsql\bin" "installer\package\resources\postgres\bin\" >nul
+if errorlevel 1 goto :fail
+xcopy /e /i /y "build-cache\pgsql\lib" "installer\package\resources\postgres\lib\" >nul
+if errorlevel 1 goto :fail
+xcopy /e /i /y "build-cache\pgsql\share" "installer\package\resources\postgres\share\" >nul
+if errorlevel 1 goto :fail
+echo.
+
+rem ---------- 7. build the installer ----------------------------------------
+set "STEP=Step 7 - Building the installer (makensis)"
+echo [7/7] Building the installer ...
+pushd installer
+"%MAKENSIS%" kkr-desktop-setup.nsi
+if errorlevel 1 goto :fail
+popd
+
+echo.
+echo ============================================================
+echo  BUILD COMPLETE
+echo  Setup file: %ROOT%\installer\kkr-desktop-pos-setup-%VERSION%.exe
+echo ============================================================
+echo.
+echo Note: auto-update signing is not done on this PC - it needs the
+echo signing key and still happens through the GitHub build.
+echo.
+start "" "%ROOT%\installer"
+pause
+exit /b 0
+
+rem ============================================================================
+rem Failure paths - every step lands here with its name in %STEP%
+rem ============================================================================
+:fail
+echo.
+echo ============================================================
+echo  BUILD FAILED at: %STEP%
+echo  Read the error above, fix it, then double-click this file again.
+echo  Help: docs\build-on-windows-pc.md
+echo ============================================================
+pause
+exit /b 1
+
+:missing_git
+echo [MISSING] Git is not installed on this PC.
+echo           Install it once from: https://git-scm.com/download/win
+echo           Full guide: docs\build-on-windows-pc.md
+goto :fail
+
+:missing_node
+echo [MISSING] Node.js is not installed on this PC.
+echo           Install Node 20 LTS once from: https://nodejs.org/dist/v20.19.0/node-v20.19.0-x64.msi
+echo           Full guide: docs\build-on-windows-pc.md
+goto :fail
+
+:missing_rust
+echo [MISSING] Rust is not installed on this PC.
+echo           Install it once from: https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe
+echo           Full guide: docs\build-on-windows-pc.md
+goto :fail
+
+:missing_nsis
+echo [MISSING] NSIS is not installed on this PC.
+echo           Install it once from: https://nsis.sourceforge.io/Download
+echo           Full guide: docs\build-on-windows-pc.md
+goto :fail
+
+:pos_clone_failed
+echo.
+echo [FAILED] Could not clone the private POS repo.
+echo          This repo is private - GitHub sign-in is needed ONE time.
+echo          When Git Credential Manager opens a browser window, sign in
+echo          to GitHub there, then double-click this file again.
+echo          Alternative: install GitHub CLI and run:  gh auth login
+echo          Full guide: docs\build-on-windows-pc.md
+goto :fail

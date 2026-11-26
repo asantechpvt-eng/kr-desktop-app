@@ -18,3 +18,7 @@ installer/package/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# Local PC build (build-on-pc.bat)
+pos-repo/
+build-cache/
