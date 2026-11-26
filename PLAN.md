@@ -246,3 +246,6 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Android app in tablet-app/ (Kotlin, WebView full-screen, package com.asantech.kkr.tablet, minSdk 24). NOT a browser: loads the POS from the till PC over LAN (http://<till>:3000/login); all roles log in via POS login (waiter/section/cashier/owner/rider land on their own screens). First run: enter till address once (remembered). Till unreachable → in-app retry screen (never a browser error page). domStorage ON (POS offline queue in localStorage). Cleartext HTTP allowed (LAN only).
 - Build: .github/workflows/build-android.yml (ubuntu-latest, JDK17, setup-gradle, assembleDebug) on tags tablet-v*. Self-report: build-status-tablet.txt on build-status branch. Debug-signed for now (installable immediately); release signing later (keystore in local/ + owner pastes secrets).
 - Follow-ups: mDNS till discovery (no re-pairing on IP change), release signing, app icon polish, keep-alive/reconnect hardening.
+
+## Tablet build run 1 FAILED (Nov 26 ~05:10 PKT, run 45726693222)
+- build_apk=failure after 1m6s; dependency-resolution stack trace; log shows Gradle 9.9.1 (setup-gradle latest) vs AGP 8.5.2 (needs Gradle 8.x). Fix: pin gradle-version 8.9 + report now includes the "What went wrong" block. Re-triggered as tablet-v0.1.0 (tag moved).

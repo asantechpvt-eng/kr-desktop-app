@@ -31,6 +31,9 @@ jobs:
       - name: Set up Gradle
         id: gradle
         uses: gradle/actions/setup-gradle@v3
+        with:
+          # AGP 8.5.2 needs Gradle 8.x — Gradle 9 breaks dependency resolution.
+          gradle-version: "8.9"
 
       - name: Build debug APK
         id: build_apk
@@ -62,6 +65,9 @@ jobs:
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
             echo "steps: checkout=${{ steps.checkout.outcome }} java=${{ steps.java.outcome }} gradle=${{ steps.gradle.outcome }} build_apk=${{ steps.build_apk.outcome }} upload=${{ steps.upload.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
+              echo ""
+              echo "----- What went wrong -----"
+              grep -A 20 "What went wrong" "$RUNNER_TEMP/android-build.log" 2>/dev/null | head -40
               echo ""
               echo "----- android-build.log (last 120 lines) -----"
               tail -n 120 "$RUNNER_TEMP/android-build.log" 2>/dev/null
