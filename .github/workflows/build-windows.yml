@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.17.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.18.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -177,44 +177,46 @@ jobs:
             [IO.File]::WriteAllText("$env:RUNNER_TEMP\pw.txt", "smokepw123")
             & "$pkg\postgres\bin\initdb.exe" -D $data -U postgres --pwfile="$env:RUNNER_TEMP\pw.txt" --encoding=UTF8 --locale=C --auth=md5
             if ($LASTEXITCODE -ne 0) { throw "initdb failed" }
-            Write-Host "SMOKE PHASE: initdb done, starting postgres"
-            # pg_ctl via Start-Process -Wait, output to files: running it in
-            # the pipeline hung runs #20/#21/#23 (postmaster inherits the
-            # pipe handle; PowerShell waits for an EOF that never comes).
-            $pgctl = Start-Process -FilePath "$pkg\postgres\bin\pg_ctl.exe" -ArgumentList @("-D", $data, "-l", "$env:RUNNER_TEMP\pg.log", "-o", "-p 55432", "-w", "-t", "60", "start") -Wait -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\pgctl-out.log" -RedirectStandardError "$env:RUNNER_TEMP\pgctl-err.log"
-            if ($pgctl.ExitCode -ne 0) { throw "pg_ctl start failed (exit $($pgctl.ExitCode))" }
-            Write-Host "SMOKE PHASE: postgres started"
+            Write-Output "SMOKE PHASE: initdb done, starting postgres"
+            # pg_ctl via Start-Process WITHOUT -Wait: pipeline invocation
+            # hung runs #20/#21/#23 (postmaster inherits the pipe), and
+            # -Wait hung run #24 (WaitForExit blocks on redirected handles
+            # the postmaster holds). Launch detached; readiness is polled
+            # with psql below. pg_ctl -w -t 60 still bounds server startup.
+            $pgctl = Start-Process -FilePath "$pkg\postgres\bin\pg_ctl.exe" -ArgumentList @("-D", $data, "-l", "$env:RUNNER_TEMP\pg.log", "-o", "-p 55432", "-w", "-t", "60", "start") -NoNewWindow -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\pgctl-out.log" -RedirectStandardError "$env:RUNNER_TEMP\pgctl-err.log"
+            Write-Output "SMOKE PHASE: pg_ctl launched"
             try {
               $env:PGPASSWORD = "smokepw123"
               $ready = $false
-              for ($i=0; $i -lt 15; $i++) {
+              for ($i=0; $i -lt 40; $i++) {
                 & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -t -A -c "SELECT 1;" *> $null
                 if ($LASTEXITCODE -eq 0) { $ready = $true; break }
                 Start-Sleep -Seconds 2
               }
               if (-not $ready) { throw "postgres did not accept connections" }
-              Write-Host "SMOKE PHASE: postgres accepting connections"
+              if ($pgctl.HasExited -and $pgctl.ExitCode -ne 0) { throw "pg_ctl start failed (exit $($pgctl.ExitCode))" }
+              Write-Output "SMOKE PHASE: postgres accepting connections"
               & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE kkr_desktop;"
               if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
-              Write-Host "SMOKE PHASE: database created"
+              Write-Output "SMOKE PHASE: database created"
               $migs = Get-ChildItem "$pkg\db-init\*.sql" | Where-Object { $_.Name -match '^\d+' } | Sort-Object { [int]($_.Name -replace '^(\d+).*$','$1') }
               foreach ($f in $migs) {
                 & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v pos_app_password=smokepw123 -q -f $f.FullName
                 if ($LASTEXITCODE -ne 0) { throw "migration failed: $($f.Name)" }
               }
-              Write-Host "SMOKE PHASE: migrations applied"
+              Write-Output "SMOKE PHASE: migrations applied"
               # pw/pin = the app's first-login bcrypt hashes (same values the
               # shell passes at provision time) so the smoke login below is real.
               & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v 'pw=$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG' -v 'pin=$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.' -q -f "$pkg\db-init\seed-first-run.sql"
               if ($LASTEXITCODE -ne 0) { throw "seed failed" }
               $ucount = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
               if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
-              Write-Host "SMOKE USERS OK: $ucount users seeded"
+              Write-Output "SMOKE USERS OK: $ucount users seeded"
               $env:DATABASE_URL_APP = "postgres://pos_app:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:DATABASE_URL = "postgres://postgres:smokepw123@127.0.0.1:55432/kkr_desktop"
               $env:AUTH_SECRET = "smoke-secret-0123456789abcdef0123456789abcdef"
               $env:PORT = "3100"; $env:HOSTNAME = "127.0.0.1"; $env:TZ = "Asia/Karachi"
-              Write-Host "SMOKE PHASE: starting node server"
+              Write-Output "SMOKE PHASE: starting node server"
               $node = Start-Process -FilePath "$pkg\node\node.exe" -ArgumentList "server.js" -WorkingDirectory "$pkg\pos-server\apps\app" -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP\node.log" -RedirectStandardError "$env:RUNNER_TEMP\node-err.log"
               try {
                 $ok = $false
@@ -232,16 +234,16 @@ jobs:
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
                 $login = Invoke-WebRequest -Uri "http://127.0.0.1:3100/api/auth/login" -Method POST -Body $loginBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 30
                 if ($login.StatusCode -ne 200) { throw "login POST returned $($login.StatusCode)" }
-                Write-Host "SMOKE LOGIN OK"
-                Write-Host "SMOKE OK: DB up, migrations applied, login 200, CSS present, owner login POST 200"
+                Write-Output "SMOKE LOGIN OK"
+                Write-Output "SMOKE OK: DB up, migrations applied, login 200, CSS present, owner login POST 200"
               } finally {
                 Stop-Process -Id $node.Id -Force -ErrorAction SilentlyContinue
               }
             } finally {
-              Write-Host "----- pg.log (last 30 lines) -----"
-              Get-Content "$env:RUNNER_TEMP\pg.log" -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
-              Write-Host "----- pgctl-err.log -----"
-              Get-Content "$env:RUNNER_TEMP\pgctl-err.log" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host $_ }
+              Write-Output "----- pg.log (last 30 lines) -----"
+              Get-Content "$env:RUNNER_TEMP\pg.log" -Tail 30 -ErrorAction SilentlyContinue
+              Write-Output "----- pgctl-err.log -----"
+              Get-Content "$env:RUNNER_TEMP\pgctl-err.log" -ErrorAction SilentlyContinue
               & "$pkg\postgres\bin\pg_ctl.exe" -D $data stop -m immediate
             }
           } 2>&1 | Tee-Object -FilePath $log
@@ -251,8 +253,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.17
-          path: installer/kkr-desktop-pos-setup-0.1.17.exe
+          name: kkr-desktop-pos-setup-0.1.18
+          path: installer/kkr-desktop-pos-setup-0.1.18.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -267,18 +269,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-0.1.17.exe"
+          $exe = "installer/kkr-desktop-pos-setup-0.1.18.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "0.1.17"
+            version = "0.1.18"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.17.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.18.exe"
               }
             }
           }
@@ -288,9 +290,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-0.1.17
+          name: kkr-desktop-update-0.1.18
           path: |
-            installer/kkr-desktop-pos-setup-0.1.17.exe.sig
+            installer/kkr-desktop-pos-setup-0.1.18.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
