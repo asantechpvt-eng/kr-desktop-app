@@ -1,7 +1,7 @@
 build-status: failure
-ref: refs/tags/v0.1.17
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45903526466
-at: 2026-11-26 22:27:37 +00:00
+ref: refs/tags/v0.1.18
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45906956683
+at: 2026-11-26 23:03:55 +00:00
 steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=failure upload=skipped sign=skipped
 
 ----- pos-build.log (last 120 lines) -----
@@ -131,8 +131,8 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling webview2-com-sys v0.39.1
    Compiling tracing-attributes v0.1.31
    Compiling zeroize_derive v1.5.0
-   Compiling version_check v0.9.5
    Compiling crossbeam-utils v0.8.23
+   Compiling version_check v0.9.5
    Compiling raw-window-handle v0.6.2
    Compiling cookie v0.18.3
    Compiling zeroize v1.9.2
@@ -159,29 +159,29 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling tauri-plugin v2.7.4
    Compiling http-body v1.1.0
    Compiling futures-macro v0.3.34
-   Compiling cpufeatures v0.3.1
    Compiling futures-task v0.3.34
    Compiling slab v0.4.12
-   Compiling byteorder v1.5.0
-   Compiling tauri-runtime v2.12.4
+   Compiling cpufeatures v0.3.1
    Compiling wry v0.57.4
+   Compiling byteorder v1.5.0
    Compiling rustls v0.23.46
    Compiling httparse v1.10.1
+   Compiling tauri-runtime v2.12.4
    Compiling ico v0.6.0
-   Compiling futures-util v0.3.34
    Compiling sha2 v0.11.2
+   Compiling futures-util v0.3.34
    Compiling rustls-webpki v0.103.17
-   Compiling try-lock v0.2.5
-   Compiling subtle v2.6.1
    Compiling unicode-segmentation v1.13.3
+   Compiling try-lock v0.2.5
    Compiling tauri-runtime-wry v2.12.5
-   Compiling muda v0.20.0
-   Compiling option-ext v0.2.0
-   Compiling getrandom v0.3.4
    Compiling tower-service v0.3.3
+   Compiling subtle v2.6.1
+   Compiling option-ext v0.2.0
+   Compiling muda v0.20.0
+   Compiling getrandom v0.3.4
    Compiling dirs-sys v0.5.0
-   Compiling tao v0.37.3
    Compiling want v0.3.2
+   Compiling tao v0.37.3
    Compiling vswhom v0.1.0
    Compiling tauri-codegen v2.7.6
    Compiling softbuffer v0.4.8
@@ -189,8 +189,8 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling rustc_version v0.4.1
    Compiling winreg v0.56.0
    Compiling serialize-to-javascript-impl v0.1.2
-   Compiling atomic-waker v1.1.2
    Compiling windows_x86_64_msvc v0.53.1
+   Compiling atomic-waker v1.1.2
    Compiling hyper v1.13.0
    Compiling serialize-to-javascript v0.1.2
    Compiling embed-resource v3.0.12
@@ -203,8 +203,8 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling windows-registry v0.6.1
    Compiling serde_repr v0.1.21
    Compiling tower-layer v0.3.3
-   Compiling ipnet v2.12.2
    Compiling mime v0.3.18
+   Compiling ipnet v2.12.2
    Compiling hyper-util v0.1.21
    Compiling tower v0.5.3
    Compiling tauri-winres v0.3.7
@@ -222,15 +222,15 @@ steps: checkout=success rust=success node=success tauri_cli=success clone_pos=su
    Compiling tower-http v0.6.11
    Compiling rustls-platform-verifier v0.7.1
    Compiling http-body-util v0.1.5
-   Compiling typed-path v0.13.0
-   Compiling core_detect v1.0.0
-   Compiling multiversion_no_op v1.0.0
    Compiling simdutf8 v0.1.5
-   Compiling tempfile v3.27.0
+   Compiling core_detect v1.0.0
+   Compiling typed-path v0.13.0
+   Compiling multiversion_no_op v1.0.0
    Compiling zip v9.8.2
+   Compiling tempfile v3.27.0
    Compiling reqwest v0.13.5
    Compiling windows-sys v0.60.2
-   Compiling kkr-desktop-pos v0.1.17 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
+   Compiling kkr-desktop-pos v0.1.18 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
    Compiling open v5.4.5
    Compiling os_pipe v1.2.3
    Compiling shared_child v1.1.2
@@ -245,7 +245,7 @@ warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use ta
     = note: `#[warn(deprecated)]` on by default
 
 warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
-    Finished `release` profile [optimized] target(s) in 7m 46s
+    Finished `release` profile [optimized] target(s) in 8m 36s
        Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
 
 ----- stage.log (last 120 lines) -----
@@ -254,10 +254,10 @@ warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
 
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
-d----          11/26/2026 10:24 PM                node
-d----          11/26/2026 10:24 PM                pos-server
-d----          11/26/2026 10:24 PM                postgres
-d----          11/26/2026 10:24 PM                db-init
+d----          11/26/2026 10:58 PM                node
+d----          11/26/2026 10:58 PM                pos-server
+d----          11/26/2026 10:58 PM                postgres
+d----          11/26/2026 10:58 PM                db-init
 
 
 ----- nsis.log (last 120 lines) -----
@@ -266,7 +266,7 @@ Processing script file: "kkr-desktop-setup.nsi" (ACP)
 
 Processed 1 file, writing output (x86-unicode):
 
-Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-0.1.17.exe"
+Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-0.1.18.exe"
 Install: 4 pages (256 bytes), 1 section (2072 bytes), 9303 instructions (260484 bytes), 5499 strings (410822 bytes), 1 language table (298 bytes).
 Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 59 instructions (1652 bytes), 106 strings (3070 bytes), 1 language table (250 bytes).
 Datablock optimizer saved 1132 KiB (~0.4%).
@@ -277,10 +277,10 @@ EXE header size:               51712 / 38912 bytes
 Install code:                          (674396 bytes)
 Install data:                          (257389824 bytes)
 Uninstall code+data:                   (21600 bytes)
-Compressed data:            54720801 / 258085820 bytes
-CRC (0x197B50CD):                  4 / 4 bytes
+Compressed data:            54720819 / 258085820 bytes
+CRC (0xC84480AB):                  4 / 4 bytes
 
-Total size:                 54772517 / 258124736 bytes (21.2%)
+Total size:                 54772535 / 258124736 bytes (21.2%)
 
 ----- smoke.log (last 120 lines) -----
 The files belonging to this database system will be owned by user "runneradmin".
@@ -306,3 +306,11 @@ Success. You can now start the database server using:
 
     ^"D^:^\a^\kr^-desktop^-app^\kr^-desktop^-app^\installer^\package^\resources^\postgres^\bin^\pg^_ctl^" -D ^"D^:^\a^\^_temp^\smoke^-pgdata^" -l logfile start
 
+SMOKE PHASE: initdb done, starting postgres
+SMOKE PHASE: pg_ctl launched
+----- pg.log (last 30 lines) -----
+----- pgctl-err.log -----
+pg_ctl: unrecognized operation mode "55432"
+Try "pg_ctl --help" for more information.
+pg_ctl: PID file "D:/a/_temp/smoke-pgdata/postmaster.pid" does not exist
+Is server running?
