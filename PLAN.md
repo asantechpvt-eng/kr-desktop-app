@@ -281,3 +281,9 @@ Owner: "dehan sy achii trha check kro fail ni honi chahye build kbe b" — full 
 - Fetched `origin/build-status` at 22:25 PKT and again after 5 min (~22:31 PKT). Both reads: `ref: refs/tags/v0.1.5`, `build-status: success`, run https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/45729291409, at 2026-11-26 01:02:26 +00:00.
 - Neither run #12 (v0.1.7) nor run #13 (v0.1.8, commit 6fb2065, triggered ~22:07 PKT) has reported yet — build-status.txt still holds run #10's v0.1.5 report.
 - No code changed, no re-trigger. Live (pos.kkrrestaurant.com) untouched.
+
+## 0.1.8 owner logs — initdb path bug + double instance (Nov 26 ~23:33 PKT)
+- Owner's postgres-init.log: initdb fails spawning `postgres -V` because Tauri's resource_dir carries the `\\?\` verbatim prefix (printed as `//?/C:/...`) and cmd cannot run it. Fix (0.1.10): clean_path() strips `\\?\` in resource().
+- sidecars.log shows TWO app instances: second Node died EADDRINUSE (node-server.log). Fix (0.1.10): tauri-plugin-single-instance — second launch focuses the running window.
+- Owner again sent auth-secret file with the logs — deleted unread, reminded again.
+- 0.1.9 (static fix only) is superseded by 0.1.10 — owner installs 0.1.10 only.

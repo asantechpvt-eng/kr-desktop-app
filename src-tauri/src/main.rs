@@ -206,6 +206,19 @@ fn sync_state_path(app: &AppHandle) -> PathBuf {
 ///   <install>/resources/pos-server/apps/app/server.js
 ///   <install>/resources/postgres/bin/{pg_ctl,initdb,postgres}.exe
 ///   <install>/resources/asanprint/AsanPrint.exe
+/// Strip the Windows verbatim-path prefix (`\\?\`) that Tauri's
+/// resource_dir carries. Sidecars that shell out to sibling binaries
+/// (initdb -> `postgres -V`) break on `//?/`-prefixed paths ("The system
+/// cannot find the path specified" — owner's 0.1.8 postgres-init.log).
+fn clean_path(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
+}
+
 fn resource(app: &AppHandle, rel: &str) -> PathBuf {
     let base = app
         .path()
@@ -216,9 +229,9 @@ fn resource(app: &AppHandle, rel: &str) -> PathBuf {
     // shell works regardless of which packaging route produced the install.
     let with_resources = base.join("resources").join(rel);
     if with_resources.exists() {
-        with_resources
+        clean_path(with_resources)
     } else {
-        base.join(rel)
+        clean_path(base.join(rel))
     }
 }
 
@@ -775,6 +788,16 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
 
 fn main() {
     let builder = tauri::Builder::default()
+        // One instance only: a second launch must focus the running app,
+        // never start a second set of sidecars (the second Node dies with
+        // EADDRINUSE and its window shows "refused to connect" — owner's
+        // 0.1.8 logs, Nov 26).
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {

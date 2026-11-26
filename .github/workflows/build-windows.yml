@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.9.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.10.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -165,8 +165,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.9
-          path: installer/kkr-desktop-pos-setup-0.1.9.exe
+          name: kkr-desktop-pos-setup-0.1.10
+          path: installer/kkr-desktop-pos-setup-0.1.10.exe
           if-no-files-found: error
 
       # Self-report: push status + per-step outcomes (+ log tails on
