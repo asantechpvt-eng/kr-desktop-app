@@ -7,10 +7,14 @@ rem (.github\workflows\build-windows.yml) but locally, in a few minutes:
 rem   1. checks the tools are installed (git, node, npm, cargo, rustc, NSIS)
 rem   2. pulls the latest code for this repo
 rem   3. clones/pulls the private POS repo (pos-repo), pinned to the LIVE version
-rem   4. builds the POS server (npm ci + npm run build) + realtime packages
-rem   5. builds the Tauri shell (tauri build --no-bundle)
-rem   6. stages the app + POS server + realtime + Node + PostgreSQL + migrations
-rem   7. builds the installer with NSIS
+rem   4. applies the two desktop-only POS patches (realtime URL for LAN
+rem      tablets + sidebar version/Update button) - same as the GitHub build;
+rem      without them tablets spin on "Reconnecting" and the app shows no
+rem      version and no Update button
+rem   5. builds the POS server (npm ci + npm run build) + realtime packages
+rem   6. builds the Tauri shell (tauri build --no-bundle)
+rem   7. stages the app + POS server + realtime + Node + PostgreSQL + migrations
+rem   8. builds the installer with NSIS
 rem
 rem Result: installer\kkr-desktop-pos-setup-<version>.exe
 rem One-time setup guide: docs\build-on-windows-pc.md
@@ -39,7 +43,7 @@ echo.
 
 rem ---------- 1. check tools ------------------------------------------------
 set "STEP=Step 1 - Checking installed tools"
-echo [1/7] Checking installed tools ...
+echo [1/8] Checking installed tools ...
 
 where git >nul 2>&1
 if errorlevel 1 goto :missing_git
@@ -66,7 +70,7 @@ echo.
 
 rem ---------- 2. pull latest code for this repo -----------------------------
 set "STEP=Step 2 - Pulling latest code for this repo (git pull)"
-echo [2/7] Pulling latest code for this repo ...
+echo [2/8] Pulling latest code for this repo ...
 git pull
 if errorlevel 1 (
   echo.
@@ -84,22 +88,41 @@ rem live, so a plain clone/pull would build an old POS. To re-pin after a
 rem live ship, update POS_REF here AND in .github\workflows\build-windows.yml.
 set "POS_REF=12e19a06fcc4b763e1fa1f7b8be80cab10f03d63"
 set "STEP=Step 3 - Getting the POS repo (pos-repo)"
-echo [3/7] Getting the POS repo (live version %POS_REF:~0,8%) ...
+echo [3/8] Getting the POS repo (live version %POS_REF:~0,8%) ...
 if exist "pos-repo\.git" (
   git -C pos-repo fetch origin
   if errorlevel 1 echo [WARNING] Could not fetch the POS repo - using the copy already on this PC.
 ) else (
   echo Cloning the private POS repo - first time only ...
-  git clone https://github.com/asantechpvt-eng/asantech-pos.git pos-repo
+  git -c core.autocrlf=false clone https://github.com/asantechpvt-eng/asantech-pos.git pos-repo
   if errorlevel 1 goto :pos_clone_failed
 )
+rem Keep POS files LF so the build-time patches match (the GitHub build
+rem does the same; CRLF files broke patch_realtime on Nov 27).
+git -C pos-repo config core.autocrlf false
 git -C pos-repo checkout %POS_REF%
 if errorlevel 1 goto :fail
 echo.
 
-rem ---------- 4. build the POS server ---------------------------------------
-set "STEP=Step 4 - Building the POS server (npm ci + npm run build)"
-echo [4/7] Building the POS server - this can take a few minutes ...
+rem ---------- 4. desktop-only POS patches (same as the GitHub build) --------
+rem (a) realtime URL: LAN-IP hosts (tablets) must connect to the till on
+rem     :4000, not to their own localhost - without this every tablet
+rem     spins on "Reconnecting" forever.
+rem (b) version + Update button in the POS sidebar footer (owner, Nov 27).
+rem Both scripts fail loudly (exit 1) if upstream changed - the build
+rem stops here instead of shipping a broken app. They are idempotent:
+rem re-running this file is safe.
+set "STEP=Step 4 - Applying desktop patches to the POS code"
+echo [4/8] Applying desktop patches to the POS code ...
+node scripts\patch-realtime-url.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-version-update.mjs pos-repo
+if errorlevel 1 goto :fail
+echo.
+
+rem ---------- 5. build the POS server ---------------------------------------
+set "STEP=Step 5 - Building the POS server (npm ci + npm run build)"
+echo [5/8] Building the POS server - this can take a few minutes ...
 pushd pos-repo\apps\app
 call npm ci
 if errorlevel 1 goto :fail
@@ -124,9 +147,9 @@ if errorlevel 1 goto :fail
 popd
 echo.
 
-rem ---------- 5. build the Tauri shell --------------------------------------
-set "STEP=Step 5 - Building the app shell (tauri build --no-bundle)"
-echo [5/7] Building the app shell ...
+rem ---------- 6. build the Tauri shell --------------------------------------
+set "STEP=Step 6 - Building the app shell (tauri build --no-bundle)"
+echo [6/8] Building the app shell ...
 pushd src-tauri
 where tauri >nul 2>&1
 if errorlevel 1 (
@@ -139,9 +162,9 @@ if errorlevel 1 goto :fail
 popd
 echo.
 
-rem ---------- 6. stage the installer package --------------------------------
-set "STEP=Step 6 - Staging the installer package"
-echo [6/7] Staging the installer package ...
+rem ---------- 7. stage the installer package --------------------------------
+set "STEP=Step 7 - Staging the installer package"
+echo [7/8] Staging the installer package ...
 
 if not exist "pos-repo\apps\app\.next\standalone\apps\app\server.js" (
   echo [FAILED] POS build output not found: pos-repo\apps\app\.next\standalone\apps\app\server.js
@@ -173,7 +196,7 @@ if errorlevel 1 goto :fail
 if exist "pos-repo\apps\app\public" xcopy /e /i /y "pos-repo\apps\app\public" "installer\package\resources\pos-server\apps\app\public\" >nul
 
 rem Realtime sidecar (server.js + package.json + its own node_modules,
-rem prepared in step 4). Without it the UI socket never connects and
+rem prepared in step 5). Without it the UI socket never connects and
 rem every tab shows "Reconnecting" (owner's v0.1.20 screenshots, Nov 27).
 xcopy /e /i /y "build-cache\realtime-build\*" "installer\package\resources\realtime\" >nul
 if errorlevel 1 goto :fail
@@ -217,9 +240,9 @@ xcopy /e /i /y "build-cache\pgsql\share" "installer\package\resources\postgres\s
 if errorlevel 1 goto :fail
 echo.
 
-rem ---------- 7. build the installer ----------------------------------------
-set "STEP=Step 7 - Building the installer (makensis)"
-echo [7/7] Building the installer ...
+rem ---------- 8. build the installer ----------------------------------------
+set "STEP=Step 8 - Building the installer (makensis)"
+echo [8/8] Building the installer ...
 pushd installer
 "%MAKENSIS%" kkr-desktop-setup.nsi
 if errorlevel 1 goto :fail

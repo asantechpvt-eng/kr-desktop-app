@@ -111,16 +111,23 @@ GitHub sign-in is missing. Do the first-time sign-in above. Note:
 "Repository not found" usually means *not signed in*, not that the repo
 is gone.
 
-**Step 5 fails with `linker 'link.exe' not found` or `MSVC` errors**
+**Step 6 fails with `linker 'link.exe' not found` or `MSVC` errors**
 The C++ compiler is missing. Re-run the Visual Studio Build Tools
 installer and tick **"Desktop development with C++"**. Then retry.
 
-**Step 4 fails during `npm ci` (network errors, `EBUSY`, `EPERM`)**
+**Step 5 fails during `npm ci` (network errors, `EBUSY`, `EPERM`)**
 Close any program using files in the folder (editor, running POS),
 check the internet connection, and run the build again. `npm ci` is
 safe to re-run.
 
-**Step 5 fails downloading crates (`failed to download`, timeouts)**
+**Step 4 fails: "neither pattern found" / "anchor was not found"**
+The desktop patches no longer match the POS code (the POS changed).
+Do not skip this step — without the patches tablets show
+"Reconnecting" and the app has no version/Update button. Send a
+screenshot of the error; the patch scripts get updated and you
+re-run the build.
+
+**Step 6 fails downloading crates (`failed to download`, timeouts)**
 The first Rust build downloads libraries from the internet. Check the
 connection and re-run — already-downloaded libraries are kept, so each
 retry gets further.
