@@ -100,12 +100,19 @@ const SENDER_ANCHOR = `      async (op): Promise<SectionDemandSendResult> => {
 const SENDER_NEW = `      async (op): Promise<SectionDemandSendResult> => {
         // Desktop app (owner, Nov 28): demands never send from a
         // queue — connected only. A legacy queued op stays failed
-        // (visible, discardable) instead of landing later.
-        return {
-          ok: false,
-          retryable: false,
-          reason: "Demand queue band hai — demand sirf connected honay par jati hai.",
-        };
+        // (visible, discardable) instead of landing later. The
+        // boolean (not a bare return) keeps the code below
+        // reachable for the type checker — a bare return made it
+        // unreachable and broke narrowing in the catch below
+        // (TS18046, caught by the 2.27.7 CI build).
+        const queueDisabled: boolean = true;
+        if (queueDisabled) {
+          return {
+            ok: false,
+            retryable: false,
+            reason: "Demand queue band hai — demand sirf connected honay par jati hai.",
+          };
+        }
         let res: Response;`;
 
 function read(file) {
