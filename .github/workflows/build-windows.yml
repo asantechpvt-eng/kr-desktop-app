@@ -69,6 +69,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git -C pos-repo log -1 --oneline
 
+      # Desktop-only realtimeUrl patch: LAN-IP hosts (tablets) must
+      # connect to the TILL on :4000, not to their own localhost —
+      # otherwise tablets spin on "Reconnecting" forever (owner,
+      # Nov 27). Inert on live domains; becomes a no-op once POS
+      # branch tablet-realtime-ip-fix ships to live and POS_REF is
+      # re-pinned past it. Fails loudly if upstream changed shape.
+      - name: Patch POS realtimeUrl for desktop LAN tablets
+        id: patch_realtime
+        run: |
+          node scripts/patch-realtime-url.mjs pos-repo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
