@@ -22,14 +22,6 @@
     <p id="status">POS server start ho raha hai…</p>
     <p><small>Agar ye screen 1 minute se zyada rahe to app band kar ke dobara kholein.</small></p>
     <p><small id="version"></small></p>
-    <div id="license" style="display:none">
-      <p><b>License required</b></p>
-      <p>Machine code: <b id="machine-code"></b></p>
-      <p><small>Ye code AsanTech ko bhejein, license key milegi.</small></p>
-      <p><input id="license-key" type="text" placeholder="XXXX-XXXX-XXXX-XXXX" style="padding:8px; width:260px; text-align:center" /></p>
-      <p><button id="activate" style="padding:8px 24px">Activate</button></p>
-      <p id="license-error" style="color:#b91c1c"></p>
-    </div>
   </div>
   <script>
     (function () {
@@ -39,20 +31,6 @@
       invoke('get_app_version').then(function (v) {
         document.getElementById('version').textContent = 'Version ' + v;
       }).catch(function () {});
-      invoke('get_license_status').then(function (s) {
-        if (s && s.indexOf('locked:') === 0) {
-          document.querySelector('.spin').style.display = 'none';
-          document.getElementById('status').style.display = 'none';
-          document.getElementById('machine-code').textContent = s.substring(7);
-          document.getElementById('license').style.display = 'block';
-        }
-      }).catch(function () {});
-      document.getElementById('activate').addEventListener('click', function () {
-        var key = document.getElementById('license-key').value;
-        invoke('activate_license', { key: key }).catch(function () {
-          document.getElementById('license-error').textContent = 'Invalid license key';
-        });
-      });
     })();
   </script>
 </body>
