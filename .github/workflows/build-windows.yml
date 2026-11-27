@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.4.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.5.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -144,6 +144,15 @@ jobs:
         id: patch_popup
         run: |
           node scripts/patch-tablet-popup.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-popup.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only design round 2 (owner, Nov 28): zebra bill
+      # lines, bigger header numbers, Bill/Payment rail sections,
+      # F6/F9 highlight, List view removed (Classic + Cards only).
+      - name: Patch POS design round 2
+        id: patch_design2
+        run: |
+          node scripts/patch-design-round2.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-design2.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -419,6 +428,10 @@ jobs:
                 $popHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Tab Connect Nahi Hai" -List | Select-Object -First 1
                 if (-not $popHit) { throw "tablet popup patch missing from bundle (Tab Connect Nahi Hai not found)" }
                 Write-Output "SMOKE POPUP PATCH OK"
+                # Design round 2 (owner, Nov 28): zebra/selected CSS.
+                $d2Hit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-row-selected" -List | Select-Object -First 1
+                if (-not $d2Hit) { throw "design round 2 patch missing from bundle (desktop-row-selected not found)" }
+                Write-Output "SMOKE DESIGN2 PATCH OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -446,8 +459,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.4
-          path: installer/kkr-desktop-pos-setup-2.27.4.exe
+          name: kkr-desktop-pos-setup-2.27.5
+          path: installer/kkr-desktop-pos-setup-2.27.5.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -462,18 +475,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.4.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.5.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.4"
+            version = "2.27.5"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.4.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.5.exe"
               }
             }
           }
@@ -483,9 +496,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.4
+          name: kkr-desktop-update-2.27.5
           path: |
-            installer/kkr-desktop-pos-setup-2.27.4.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.5.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -506,7 +519,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_design2=${{ steps.patch_design2.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               for f in patch-realtime.log patch-version.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
