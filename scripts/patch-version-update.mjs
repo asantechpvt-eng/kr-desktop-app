@@ -39,10 +39,28 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
   const [license, setLicense] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState("");
   useEffect(() => {
     const t = (window as unknown as { __TAURI__?: any }).__TAURI__;
     if (!t?.core?.invoke) return;
     let alive = true;
+    // Passive check (owner, Nov 28): if an update is waiting, the
+    // Update button itself shows it — a dot + "Update available" —
+    // so nobody has to click to find out. Check on mount and every
+    // 30 minutes; installing still takes the explicit click below.
+    const checkAvailable = () => {
+      t.core
+        .invoke("check_update_available")
+        .then((r: string) => {
+          if (!alive) return;
+          if (r.startsWith("available:"))
+            setUpdateAvailable(r.slice("available:".length));
+          else setUpdateAvailable("");
+        })
+        .catch(() => {});
+    };
+    checkAvailable();
+    const availTimer = setInterval(checkAvailable, 30 * 60 * 1000);
     t.core
       .invoke("get_app_version")
       .then((v: string) => {
@@ -84,6 +102,7 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       .catch(() => {});
     return () => {
       alive = false;
+      clearInterval(availTimer);
       unlisten?.();
     };
   }, []);
@@ -115,8 +134,17 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
           aria-label="Update"
           className="shell-navlink flex w-full min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 disabled:opacity-50"
         >
-          <IconRefresh className="h-5 w-5 shrink-0" />
-          <span className="shell-navlabel">Update</span>
+          <span className="relative shrink-0">
+            <IconRefresh className="h-5 w-5 shrink-0" />
+            {updateAvailable && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-red-500" />
+            )}
+          </span>
+          <span className="shell-navlabel">
+            {updateAvailable
+              ? "Update available (" + updateAvailable + ")"
+              : "Update"}
+          </span>
         </button>
       )}
       <p className="shell-navlabel px-3 text-xs text-faint">

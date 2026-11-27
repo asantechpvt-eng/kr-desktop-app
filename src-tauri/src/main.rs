@@ -600,6 +600,14 @@ fn provision_database(app: &AppHandle) -> Result<(), String> {
         psql_apply(app, &db, &seed, &[("pw", SEED_PW_HASH), ("pin", SEED_PIN_HASH)])?;
         log("First-run seed applied (idempotent)");
     }
+    // Seed supplement: data for the live-schema-parity columns and
+    // tables (900_desktop_live_schema_parity.sql) that the main seed
+    // could not carry. Idempotent UPDATEs/INSERTs — safe every start.
+    let seed_extra = init_dir.join("seed-extra.sql");
+    if seed_extra.exists() {
+        psql_apply(app, &db, &seed_extra, &[])?;
+        log("Seed supplement applied (idempotent)");
+    }
     // Mark provisioning as proven-good. The stale-cluster self-heal in
     // setup only ever replaces a cluster WITHOUT this marker — a cluster
     // that once provisioned successfully may hold real business data and
@@ -1210,6 +1218,25 @@ fn get_app_version() -> String {
     v.strip_suffix(".0").unwrap_or(v).to_string()
 }
 
+/// Passive update check for the sidebar badge (owner, Nov 28):
+/// asks the update feed whether a newer version exists WITHOUT
+/// downloading or installing anything. Returns "available:<v>",
+/// "none", or "error:<msg>". The Update button shows a badge when
+/// an update is waiting; installing still takes the explicit
+/// check_update_now click.
+#[tauri::command]
+async fn check_update_available(app: AppHandle) -> String {
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => return format!("error:{e}"),
+    };
+    match updater.check().await {
+        Ok(Some(update)) => format!("available:{}", update.version),
+        Ok(None) => "none".to_string(),
+        Err(e) => format!("error:{e}"),
+    }
+}
+
 /// Manual "Update" button (POS sidebar footer, owner/manager only):
 /// check the update feed now. Returns "latest" or "error:<msg>".
 /// If a newer signed version exists it is downloaded + installed
@@ -1282,7 +1309,7 @@ fn main() {
         .manage(AppState {
             sidecars: Mutex::new(Sidecars::default()),
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));

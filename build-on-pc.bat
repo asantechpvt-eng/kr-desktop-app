@@ -205,6 +205,8 @@ rem First-run provisioning: POS migrations + desktop seed
 copy /y "pos-repo\infra\db\init\*.sql" installer\package\resources\db-init\ >nul
 if errorlevel 1 goto :fail
 copy /y db-init\seed-first-run.sql installer\package\resources\db-init\ >nul
+copy /y db-init\900_desktop_live_schema_parity.sql installer\package\resources\db-init\ >nul
+copy /y db-init\seed-extra.sql installer\package\resources\db-init\ >nul
 if errorlevel 1 goto :fail
 
 rem Bundled menu photos (live KKR media, committed under media\<tenant>\).

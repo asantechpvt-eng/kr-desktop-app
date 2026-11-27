@@ -15,6 +15,7 @@ fn main() {
             "activate_license",
             "get_app_version",
             "check_update_now",
+            "check_update_available",
         ]),
     ))
     .expect("failed to run tauri-build");

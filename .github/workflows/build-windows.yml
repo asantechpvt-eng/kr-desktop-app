@@ -119,6 +119,33 @@ jobs:
           node scripts/patch-border-radius.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-radius.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Desktop-only Classic polish (owner, Nov 28): full-screen
+      # wrapper, bigger fields, Net Total bigger + bordered,
+      # Log out smaller, Refresh button hidden. Smoke asserts the
+      # CSS reached the built bundle.
+      - name: Patch POS desktop UI polish
+        id: patch_ui
+        run: |
+          node scripts/patch-desktop-ui.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-ui.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only Classic rail drag-resize (owner, Nov 28):
+      # the totals side column resizes by dragging its left edge.
+      - name: Patch POS Classic rail resize
+        id: patch_resize
+        run: |
+          node scripts/patch-classic-resize.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-resize.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only tablet no-signal popup (owner, Nov 28): no
+      # signal -> Send shows "Tab Connect Nahi Hai" + Connect,
+      # nothing queues. Live keeps its offline queue.
+      - name: Patch POS tablet no-signal popup
+        id: patch_popup
+        run: |
+          node scripts/patch-tablet-popup.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-popup.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
@@ -213,6 +240,10 @@ jobs:
             # install has no schema and the POS server cannot serve.
             Copy-Item pos-repo/infra/db/init/*.sql installer/package/resources/db-init/
             Copy-Item db-init/seed-first-run.sql installer/package/resources/db-init/
+            # Live-schema parity (Nov 28): the 900 file rides the
+            # numeric-migration path; seed-extra carries its data.
+            Copy-Item db-init/900_desktop_live_schema_parity.sql installer/package/resources/db-init/
+            Copy-Item db-init/seed-extra.sql installer/package/resources/db-init/
             # Bundled menu photos (live KKR media volume, committed under
             # media/<tenant>/). The seed's menu_items.image_url values
             # point at /api/media/<tenant>/<file>; without the files the
@@ -305,6 +336,17 @@ jobs:
               # shell passes at provision time) so the smoke login below is real.
               & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -v 'pw=$2b$10$VwXOhB.JueH9JApxTMfqqe.1OK/HQiiKHjLKlFRZLtMASIw9NOsXG' -v 'pin=$2b$10$hQ1sz2YMNL1CM5EbJKdN3eGN0vPC1PzhPYPbBTDXgIhZpUaiHq4t.' -q -f "$pkg\db-init\seed-first-run.sql"
               if ($LASTEXITCODE -ne 0) { throw "seed failed" }
+              # Live-schema parity supplement (Nov 28): data for the
+              # 900 parity columns/tables. Then prove the settings
+              # API's column list resolves — the exact query whose
+              # failure caused the Rs 1.6 TOTAL_MISMATCH.
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -f "$pkg\db-init\seed-extra.sql"
+              if ($LASTEXITCODE -ne 0) { throw "seed-extra failed" }
+              $parity = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT charges_dine_in_only FROM tenant_settings LIMIT 1;"
+              if ("$parity".Trim() -ne "t") { throw "parity check failed: charges_dine_in_only = $parity (expected t)" }
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -c "SELECT receipt_width_kitchen, receipt_pad_top_bar FROM tenant_settings LIMIT 1;" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "parity check failed: receipt parity columns missing" }
+              Write-Output "SMOKE PARITY OK"
               $ucount = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
               if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
               Write-Output "SMOKE USERS OK: $ucount users seeded"
@@ -364,6 +406,19 @@ jobs:
                 $radHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "border-radius:5px!important" -List | Select-Object -First 1
                 if (-not $radHit) { throw "border-radius patch missing from bundle (5px rule not found)" }
                 Write-Output "SMOKE RADIUS PATCH OK"
+                # Desktop UI polish (owner, Nov 28): the Classic
+                # Net Total rule must be in the built CSS.
+                $uiHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-net-total" -List | Select-Object -First 1
+                if (-not $uiHit) { throw "desktop UI patch missing from bundle (desktop-net-total not found)" }
+                Write-Output "SMOKE UI PATCH OK"
+                # Classic rail drag-resize (owner, Nov 28).
+                $rzHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-rail-width" -List | Select-Object -First 1
+                if (-not $rzHit) { throw "rail resize patch missing from bundle (desktop-rail-width not found)" }
+                Write-Output "SMOKE RESIZE PATCH OK"
+                # Tablet no-signal popup (owner, Nov 28).
+                $popHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Tab Connect Nahi Hai" -List | Select-Object -First 1
+                if (-not $popHit) { throw "tablet popup patch missing from bundle (Tab Connect Nahi Hai not found)" }
+                Write-Output "SMOKE POPUP PATCH OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -451,7 +506,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_radius=${{ steps.patch_radius.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               for f in patch-realtime.log patch-version.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then

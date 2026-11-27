@@ -99,6 +99,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Permanent connection (owner, Nov 28): keep-alive service
+        // (WakeLock + WifiLock) so the connection survives screen
+        // off/lock. Battery cost accepted by the owner.
+        startKeepAlive()
         setContentView(R.layout.activity_main)
 
         webView = findViewById(R.id.webview)
@@ -185,10 +189,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Keep-alive service must be up (no-op if already running).
+        startKeepAlive()
         // Safety net: if we came back to an error/setup screen, make
         // sure the auto-retry loop is running (no-op if it already is).
         if (errorLayout.visibility == View.VISIBLE || setupLayout.visibility == View.VISIBLE) {
             startRetryLoop()
+        }
+    }
+
+    /** Start the keep-alive foreground service (locks held there). */
+    private fun startKeepAlive() {
+        try {
+            val intent = android.content.Intent(this, KeepAliveService::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            // Never let the keep-alive service crash the POS.
         }
     }
 
@@ -416,7 +436,9 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_TILL_HOST = "till_host"
         private const val KEY_TILL_PORT = "till_port"
         private const val DEFAULT_PORT = 3000
-        private const val RETRY_DELAY_MS = 3000L
+        // Owner, Nov 28: "signal aty e foran 1 second m connect" —
+        // probe every second (rounds never overlap: roundInFlight).
+        private const val RETRY_DELAY_MS = 1000L
         private const val DISCOVERY_PORT = 47474
         private const val DISCOVERY_PROBE = "KKR-TILL-DISCOVER"
         private const val REPLY_PREFIX = "KKR-TILL-HERE:"
