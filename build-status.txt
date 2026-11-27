@@ -1,5 +1,164 @@
-build-status: success
-ref: refs/tags/v2.27.6
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46075108937
-at: 2026-11-27 22:27:59 +00:00
-steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_design2=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=success sign=success
+build-status: failure
+ref: refs/tags/v2.27.7
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46078358160
+at: 2026-11-27 22:46:03 +00:00
+steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_design2=success pos_build=failure tauri_build=skipped stage=skipped nsis_install=skipped nsis=skipped smoke=skipped upload=skipped sign=skipped
+
+----- patch-realtime.log (last 120 lines) -----
+realtimeUrl patched for desktop LAN tablets.
+
+----- patch-version.log (last 120 lines) -----
+DesktopVersionUpdate patched into AppShell sidebar footer.
+
+----- patch-license.log (last 120 lines) -----
+DesktopLicenseGate patched into AppShell.
+DesktopLicenseCard wired into Settings page.
+DesktopLicenseCard.tsx written.
+License patches done.
+
+----- patch-qr.log (last 120 lines) -----
+DesktopQrCard wired into Settings page.
+DesktopQrCard.tsx written.
+QR pairing patch done.
+
+----- patch-radius.log (last 120 lines) -----
+Border-radius 5px rule appended to globals.css.
+
+----- patch-ui.log (last 120 lines) -----
+Desktop UI patch applied (Classic fields, Net Total, Log out, Refresh hide, wrapper).
+
+----- patch-resize.log (last 120 lines) -----
+Classic rail drag-resize patched into ClassicTillView.
+
+----- patch-popup.log (last 120 lines) -----
+Tablet no-signal popup patched into TillApp.
+
+----- patch-demand.log (last 120 lines) -----
+MySectionApp: demand queue removed (connected-only).
+DemandsApp: demand queue removed (connected-only).
+Demand no-queue patch done.
+
+----- patch-design2.log (last 120 lines) -----
+Design round 2 applied (zebra, header numbers, Bill/Payment, F6/F9, List removed).
+
+----- pos-build.log (last 120 lines) -----
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: fs.readFile(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./apps/app/lib/media.ts
+    ./apps/app/app/api/settings/receipt/logo/route.ts
+
+
+./apps/app/lib/media.ts:91:15
+Warning: Dynamic filesystem access causes tracing of the whole project
+  89 |   ext: PhotoKind["ext"],
+  90 | ): Promise<string> {
+> 91 |   const dir = path.join(MEDIA_ROOT, tenantId);
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  92 |   await mkdir(dir, { recursive: true });
+  93 |   const file = `${randomUUID()}.${ext}`;
+  94 |   await writeFile(path.join(dir, file), buf);
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./apps/app/lib/media.ts
+    ./apps/app/app/api/settings/receipt/logo/route.ts
+
+
+./apps/app/lib/media.ts:94:19
+Warning: Dynamic filesystem access causes tracing of the whole project
+  92 |   await mkdir(dir, { recursive: true });
+  93 |   const file = `${randomUUID()}.${ext}`;
+> 94 |   await writeFile(path.join(dir, file), buf);
+     |                   ^^^^^^^^^^^^^^^^^^^^
+  95 |   return `/api/media/${tenantId}/${file}`;
+  96 | }
+  97 |
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./apps/app/lib/media.ts
+    ./apps/app/app/api/settings/receipt/logo/route.ts
+
+
+./apps/app/lib/media.ts:115:16
+Warning: Dynamic filesystem access causes tracing of the whole project
+  113 |   const parts = uploadedPhotoParts(imageUrl);
+  114 |   if (!parts) return;
+> 115 |   await unlink(path.join(MEDIA_ROOT, parts.tenantId, parts.file)).catch(
+      |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  116 |     () => undefined,
+  117 |   );
+  118 | }
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./apps/app/lib/media.ts
+    ./apps/app/app/api/settings/receipt/logo/route.ts
+
+
+./apps/app/lib/media.ts:126:27
+Warning: Dynamic filesystem access causes tracing of the whole project
+  124 |   if (!PHOTO_FILE_RE.test(file)) return null;
+  125 |   try {
+> 126 |     return await readFile(path.join(MEDIA_ROOT, tenantId, file));
+      |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  127 |   } catch {
+  128 |     return null;
+  129 |   }
+
+Static analysis determined that this filesystem access causes the whole project to be traced and included in the output.
+This is usually unintentional and leads to all source files (including the public folder) to be deployed as part of the server code.
+This can slow down deployments or lead to failures when size limits are exceeded.
+To resolve this, you can
+- make sure the path is statically scoped to some subfolder, for example path.join(process.cwd(), 'data', bar), or
+- only use them in development, or
+- opt out by adding an ignore comment to the highlighted call: path.join(/*turbopackIgnore: true*/ ...), or
+- remove them.
+
+Import trace:
+  App Route:
+    ./apps/app/lib/media.ts
+    ./apps/app/app/api/settings/receipt/logo/route.ts
+
+
+npm error Lifecycle script `build` failed with error:
+npm error code 1
+npm error path D:\a\kr-desktop-app\kr-desktop-app\pos-repo\apps\app
+npm error workspace @asantech/app@0.1.0
+npm error location D:\a\kr-desktop-app\kr-desktop-app\pos-repo\apps\app
+npm error command failed
+npm error command C:\Windows\system32\cmd.exe /d /s /c next build
