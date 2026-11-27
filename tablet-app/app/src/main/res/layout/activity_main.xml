@@ -42,6 +42,17 @@
             android:layout_marginTop="16dp"
             android:text="@string/setup_connect"
             android:textSize="20sp" />
+
+        <!-- Auto-discovery status: the till is searched for in the
+             background; when found, the app connects by itself. -->
+        <TextView
+            android:id="@+id/setup_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="@string/setup_searching"
+            android:textSize="16sp" />
     </LinearLayout>
 
     <!-- Shown when the till cannot be reached (never a browser error page). -->
@@ -69,6 +80,17 @@
             android:gravity="center"
             android:text="@string/error_body"
             android:textSize="18sp" />
+
+        <!-- Auto-retry status: the app keeps trying by itself and
+             connects the moment the till answers. -->
+        <TextView
+            android:id="@+id/error_status"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="@string/retrying"
+            android:textSize="16sp" />
 
         <Button
             android:id="@+id/retry_button"

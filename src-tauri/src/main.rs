@@ -21,8 +21,11 @@
 //        open_sync_status — opens that file with its default viewer.
 //
 // Everything is local: no network call is made by this shell except the
-// localhost health probe and the Tauri updater check (opt-in, see
-// tauri.conf.json). Live (pos.kkrrestaurant.com) is never touched.
+// localhost health probe, the Tauri updater check (opt-in, see
+// tauri.conf.json), and answering tablet discovery probes on the LAN
+// (UDP :47474, reply only — tablets find this till automatically, even
+// after the router changes this PC's IP). Live
+// (pos.kkrrestaurant.com) is never touched.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -823,6 +826,71 @@ fn start_realtime(app: &AppHandle, state: &State<AppState>) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Tablet discovery responder (UDP broadcast on the LAN)
+// ---------------------------------------------------------------------------
+
+/// UDP port tablets broadcast to when looking for the till.
+fn discovery_port() -> u16 {
+    std::env::var("KKR_DISCOVERY_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(47474)
+}
+
+/// Magic probe string a tablet broadcasts; anything else is ignored.
+const DISCOVERY_PROBE: &str = "KKR-TILL-DISCOVER";
+
+/// Answer tablet discovery probes so a tablet never needs a manually
+/// typed address again (owner, Nov 27: "tablet hmesha auto permanent
+/// connect rhyn chahye — tablet on off hon, pc on off ho phr b
+/// permanent connect rhyn"; standing Nov 23 rule: if the router gives
+/// this PC a new IP, the tablet must find the till by itself — no
+/// re-scan, no re-pairing). A tablet broadcasts DISCOVERY_PROBE to
+/// UDP :47474; we reply "KKR-TILL-HERE:<pos_port>" to the sender,
+/// which then connects to http://<this PC's IP>:<pos_port>. Pure std
+/// thread, no child process (so no no_window needed), non-fatal: a
+/// bind failure only means tablets fall back to the saved address.
+/// The thread lives for the process lifetime; process exit ends it.
+/// Note: UDP broadcast does not cross NAT/router boundaries —
+/// same-subnet LAN is the supported case.
+fn start_discovery_responder() {
+    let port = discovery_port();
+    std::thread::spawn(move || {
+        let socket = match std::net::UdpSocket::bind(("0.0.0.0", port)) {
+            Ok(s) => s,
+            Err(e) => {
+                log(&format!(
+                    "Discovery responder could not bind UDP :{port} ({e}) — tablets will use the saved address"
+                ));
+                return;
+            }
+        };
+        log(&format!(
+            "Discovery responder listening on UDP :{port} — tablets find this till automatically"
+        ));
+        let reply = format!("KKR-TILL-HERE:{}", pos_port());
+        let mut buf = [0u8; 256];
+        loop {
+            match socket.recv_from(&mut buf) {
+                Ok((n, src)) => {
+                    let msg = String::from_utf8_lossy(&buf[..n]);
+                    if msg.trim() == DISCOVERY_PROBE {
+                        let _ = socket.send_to(reply.as_bytes(), src);
+                    }
+                }
+                Err(_) => {
+                    // Windows surfaces ICMP port-unreachable from a
+                    // previous send as a recv error (WSAECONNRESET) —
+                    // that must not kill the responder. Brief pause
+                    // (no hot loop, no log spam) and keep listening.
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    });
+}
+
 /// Block (up to `timeout`) until something answers on 127.0.0.1:pos_port().
 fn wait_for_pos_server(timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
@@ -1086,6 +1154,12 @@ fn main() {
                     }
                     return;
                 }
+                // Tablets find this till by UDP broadcast — start the
+                // responder immediately (it is independent of the
+                // sidecars) so a tablet can discover the till even
+                // while first-run provisioning is still running; the
+                // tablet's own retry loop covers the wait for Node.
+                start_discovery_responder();
                 if let Err(e) = start_postgres(&handle, &state) {
                     log(&format!("Postgres sidecar failed: {e}"));
                 }

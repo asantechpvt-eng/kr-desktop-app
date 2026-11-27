@@ -5,7 +5,10 @@
     <string name="setup_hint">Till PC ka address (maslan 192.168.1.11)</string>
     <string name="setup_connect">Connect</string>
     <string name="error_title">Till se connect nahi ho raha</string>
-    <string name="error_body">Wi-Fi check karein — tablet aur till PC aik hi Wi-Fi par honay chahiyein.</string>
+    <string name="error_body">Wi-Fi check karein — tablet aur till PC aik hi Wi-Fi par honay chahiyein.\nApp khud dobara try karti rahegi — till on hote hi connect ho jayega.</string>
+    <string name="setup_searching">Till dhoond rahe hain…</string>
+    <string name="setup_not_found">Till nahi mila — address likh dein, ya Wi-Fi check karein.</string>
+    <string name="retrying">Dobara try ho raha hai…</string>
     <string name="retry">Dobara try karein</string>
     <string name="change_address">Address badlein</string>
 </resources>

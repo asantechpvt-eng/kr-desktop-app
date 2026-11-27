@@ -385,3 +385,36 @@ realtime (Socket.IO) service, so the UI socket never connected. Fixed:
 - Refresh path: re-fetch the tenant folder from the VPS volume the same
   way and replace `media/<tenant-id>/` (photos added on live after
   Nov 27 are NOT in the bundle until then).
+
+## Tablet permanent auto-connect (Nov 27, 2026)
+
+Owner: "tablet hmesha auto permanent connect rhyn chahye — tablet on off
+hon, pc on off ho phr b permanent connect rhyn" (+ standing Nov 23 rule:
+till IP change must self-heal, no re-scan/re-pairing). Implemented:
+
+- **Desktop shell** (`src-tauri/src/main.rs`): UDP discovery responder
+  thread on :47474 (env `KKR_DISCOVERY_PORT`), started right after the
+  license check (independent of sidecars). Answers the probe
+  `KKR-TILL-DISCOVER` with `KKR-TILL-HERE:<pos_port>`. Non-fatal bind
+  failure; recv errors never kill it (Windows WSAECONNRESET quirk).
+- **Tablet app** (`MainActivity.kt`, v0.1.1): (1) auto-retry loop —
+  probes the saved host every ~3 s whenever the till is unreachable
+  (error screen or mid-session main-frame failure); the moment the
+  till answers, the POS loads by itself (mid-session: the page the
+  user was on is reloaded; cookies persist, login survives a PC
+  restart). Manual Retry/Change-address buttons kept as fallbacks.
+  (2) UDP broadcast discovery on first run (no typing needed when the
+  till is on the LAN) and every 3rd failed probe — a changed till IP
+  is found, saved (`till_host` + new `till_port` pref) and connected
+  automatically. MulticastLock held during discovery (many Android
+  devices drop broadcast packets without it); manifest gains
+  ACCESS_WIFI_STATE + CHANGE_WIFI_MULTICAST_STATE.
+- **Known limit**: UDP broadcast does not cross NAT/router boundaries —
+  discovery is same-subnet only (the normal one-router LAN). Across
+  chained routers the saved address + auto-retry still apply; only
+  auto-discovery is same-subnet, and manual address entry remains.
+- Verified here: main.rs rustfmt-parses; the responder logic compiled
+  standalone with rustc and binds/listens (probe round-trip itself is
+  blocked by this VM's UDP-send sandbox — EPERM). Kotlin: no local
+  compiler available (Gradle daemon TCP block) — careful review only;
+  CI `build-android.yml` is the compile proof (not triggered).

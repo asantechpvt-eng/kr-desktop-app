@@ -2,9 +2,14 @@ package com.asantech.kkr.tablet
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
+import android.net.wifi.WifiManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -12,15 +17,48 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.URL
 
 /**
  * KKR Tablet POS — the tablet app for waiters, section staff, cashiers
  * and every other POS account. It is NOT a browser: a full-screen app
  * that loads the POS from the till PC over the restaurant LAN
- * (same Wi-Fi, no internet). First run asks for the till PC address
- * once and remembers it; every account logs in through the POS login
- * and lands on its own role screens (waiter / section / till / owner).
+ * (same Wi-Fi, no internet). Every account logs in through the POS
+ * login and lands on its own role screens (waiter / section / till /
+ * owner).
+ *
+ * PERMANENT AUTO-CONNECT (owner, Nov 27: "tablet hmesha auto permanent
+ * connect rhyn chahye — tablet on off hon, pc on off ho phr b permanent
+ * connect rhyn"; standing Nov 23 rule: if the router gives the till PC
+ * a new IP, the tablet must find it again by itself — no re-scan, no
+ * re-pairing, no re-typing):
+ *
+ *  - The till is found by UDP broadcast discovery (probe
+ *    "KKR-TILL-DISCOVER" to :47474; the desktop shell answers
+ *    "KKR-TILL-HERE:<port>"). First run needs no typing at all when
+ *    the till is on the same LAN; the manual address entry stays as
+ *    a fallback.
+ *  - Whenever the till is unreachable (error screen, or a main-frame
+ *    failure mid-session because the PC restarted), a retry loop
+ *    probes the saved host every ~3 s and re-runs discovery every
+ *    3rd failure — so a changed till IP heals itself. The moment the
+ *    till answers, the POS loads by itself; no tap needed. The
+ *    manual Retry / Change-address buttons remain as fallbacks.
+ *  - After a mid-session drop, the page the user was on is reloaded
+ *    (lastUrl). WebView cookies persist, and the till's AUTH_SECRET
+ *    is stable across restarts, so the login survives a PC restart.
+ *
+ * Known limit: UDP broadcast does not cross NAT/router boundaries —
+ * discovery works on the same subnet (the normal one-router
+ * restaurant LAN). Across chained routers the saved address +
+ * auto-retry still apply; only auto-discovery is same-subnet.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -28,8 +66,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var setupLayout: LinearLayout
     private lateinit var errorLayout: LinearLayout
     private lateinit var hostInput: EditText
+    private lateinit var setupStatus: TextView
+    private lateinit var errorStatus: TextView
 
     private val prefs by lazy { getSharedPreferences("kkr_tablet", Context.MODE_PRIVATE) }
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** True while the auto-retry/discovery loop is running. */
+    private var retrying = false
+
+    /** Consecutive failed probes of the saved host (discovery every 3rd). */
+    private var failCount = 0
+
+    /** Set when the current main-frame load errored (onPageFinished guard). */
+    private var loadHadError = false
+
+    /** Last successfully loaded POS page — reloaded after a mid-session drop. */
+    private var lastUrl: String? = null
+
+    /** Guards against overlapping background probe/discovery rounds. */
+    private var roundInFlight = false
+
+    private val retryTick = object : Runnable {
+        override fun run() {
+            if (!retrying) return
+            runConnectRound(manual = false)
+            handler.postDelayed(this, RETRY_DELAY_MS)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -41,6 +105,11 @@ class MainActivity : AppCompatActivity() {
         setupLayout = findViewById(R.id.setup_layout)
         errorLayout = findViewById(R.id.error_layout)
         hostInput = findViewById(R.id.host_input)
+        setupStatus = findViewById(R.id.setup_status)
+        errorStatus = findViewById(R.id.error_status)
+
+        // Login cookies must persist across reloads and app restarts.
+        CookieManager.getInstance().setAcceptCookie(true)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -50,6 +119,10 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                loadHadError = false
+            }
+
             override fun onReceivedError(
                 view: WebView?,
                 request: WebResourceRequest?,
@@ -57,11 +130,17 @@ class MainActivity : AppCompatActivity() {
             ) {
                 // Only main-page failures matter; sub-resource errors are noise.
                 if (request?.isForMainFrame == true) {
+                    loadHadError = true
                     showError()
+                    startRetryLoop()
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (loadHadError) return
+                if (url.isNullOrEmpty() || url == "about:blank") return
+                lastUrl = url
+                stopRetryLoop()
                 errorLayout.visibility = View.GONE
                 setupLayout.visibility = View.GONE
                 webView.visibility = View.VISIBLE
@@ -69,27 +148,206 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.connect_button).setOnClickListener {
-            val host = normalizeHost(hostInput.text.toString())
+            val raw = hostInput.text.toString()
+            val host = normalizeHost(raw)
             if (host.isNotEmpty()) {
-                prefs.edit().putString(KEY_TILL_HOST, host).apply()
-                loadPos(host)
+                val port = extractPort(raw)
+                prefs.edit()
+                    .putString(KEY_TILL_HOST, host)
+                    .putInt(KEY_TILL_PORT, port)
+                    .apply()
+                stopRetryLoop()
+                loadPos(host, port, restore = false)
             }
         }
         findViewById<Button>(R.id.retry_button).setOnClickListener {
-            val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
-            if (host.isNotEmpty()) loadPos(host) else showSetup()
+            // Immediate round: probe the saved host, and run discovery
+            // right away too (a changed till IP is the usual cause).
+            failCount = 0
+            runConnectRound(manual = true)
+            startRetryLoop()
         }
-        findViewById<Button>(R.id.change_address_button).setOnClickListener { showSetup() }
+        findViewById<Button>(R.id.change_address_button).setOnClickListener {
+            showSetup()
+            // Discovery rounds keep running behind the setup screen —
+            // if a till answers, we connect by ourselves.
+            startRetryLoop()
+        }
 
         val saved = prefs.getString(KEY_TILL_HOST, "") ?: ""
-        if (saved.isEmpty()) showSetup() else loadPos(saved)
+        if (saved.isEmpty()) {
+            showSetup()
+            startRetryLoop() // discovery rounds run until a till answers
+        } else {
+            loadPos(saved, prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT), restore = false)
+        }
     }
 
-    private fun loadPos(host: String) {
+    override fun onResume() {
+        super.onResume()
+        // Safety net: if we came back to an error/setup screen, make
+        // sure the auto-retry loop is running (no-op if it already is).
+        if (errorLayout.visibility == View.VISIBLE || setupLayout.visibility == View.VISIBLE) {
+            startRetryLoop()
+        }
+    }
+
+    override fun onDestroy() {
+        stopRetryLoop()
+        super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------
+    // Auto-retry + discovery loop
+    // ------------------------------------------------------------------
+
+    private fun startRetryLoop() {
+        if (retrying) return
+        retrying = true
+        handler.post(retryTick)
+    }
+
+    private fun stopRetryLoop() {
+        retrying = false
+        handler.removeCallbacks(retryTick)
+    }
+
+    /**
+     * One connect round on a background thread: probe the saved host;
+     * if it does not answer, run a discovery round (every round when
+     * no host is saved or on a manual retry, every 3rd failure
+     * otherwise). On success the POS loads by itself.
+     */
+    private fun runConnectRound(manual: Boolean) {
+        if (roundInFlight) return
+        roundInFlight = true
+        val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
+        val port = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
+        Thread {
+            var reachable = false
+            var found: Pair<String, Int>? = null
+            if (host.isNotEmpty()) {
+                reachable = probeTill(host, port)
+            }
+            if (!reachable) {
+                val shouldDiscover = host.isEmpty() || manual || (failCount + 1) % 3 == 0
+                if (shouldDiscover) {
+                    found = discoverTill()
+                }
+            }
+            runOnUiThread {
+                roundInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val foundTill = found
+                when {
+                    reachable -> {
+                        failCount = 0
+                        stopRetryLoop()
+                        loadPos(host, port, restore = true)
+                    }
+                    foundTill != null -> {
+                        failCount = 0
+                        prefs.edit()
+                            .putString(KEY_TILL_HOST, foundTill.first)
+                            .putInt(KEY_TILL_PORT, foundTill.second)
+                            .apply()
+                        stopRetryLoop()
+                        loadPos(foundTill.first, foundTill.second, restore = false)
+                    }
+                    else -> {
+                        failCount++
+                        updateStatusText()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    /** True if anything HTTP answers at host:port (the POS server is up). */
+    private fun probeTill(host: String, port: Int): Boolean {
+        return try {
+            val conn = URL("http://$host:$port/login").openConnection() as HttpURLConnection
+            conn.connectTimeout = 2000
+            conn.readTimeout = 2000
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
+            val code = conn.responseCode
+            conn.disconnect()
+            code > 0
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Broadcast the discovery probe on the LAN and wait for a till to
+     * answer "KKR-TILL-HERE:<port>". Returns (ip, port) of the first
+     * till that replies, or null. UDP broadcast does not cross
+     * NAT/router boundaries — same-subnet LAN only.
+     */
+    private fun discoverTill(): Pair<String, Int>? {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        // Many Android devices drop broadcast packets unless a
+        // MulticastLock is held — hold one for the discovery round.
+        val lock = wifi?.createMulticastLock("kkr-discovery")
+        lock?.setReferenceCounted(false)
+        var socket: DatagramSocket? = null
+        try {
+            lock?.acquire()
+            socket = DatagramSocket()
+            socket.broadcast = true
+            socket.soTimeout = 600
+            val probe = DISCOVERY_PROBE.toByteArray(Charsets.UTF_8)
+            val target = InetAddress.getByName("255.255.255.255")
+            val sendPacket = DatagramPacket(probe, probe.size, target, DISCOVERY_PORT)
+            val deadline = System.currentTimeMillis() + DISCOVERY_WINDOW_MS
+            val buf = ByteArray(256)
+            while (System.currentTimeMillis() < deadline) {
+                socket.send(sendPacket)
+                try {
+                    val recvPacket = DatagramPacket(buf, buf.size)
+                    socket.receive(recvPacket)
+                    val msg = String(recvPacket.data, 0, recvPacket.length, Charsets.UTF_8).trim()
+                    if (msg.startsWith(REPLY_PREFIX)) {
+                        val port = msg.removePrefix(REPLY_PREFIX).trim().toIntOrNull() ?: DEFAULT_PORT
+                        val ip = recvPacket.address?.hostAddress
+                        if (!ip.isNullOrEmpty()) return Pair(ip, port)
+                    }
+                } catch (e: SocketTimeoutException) {
+                    // No reply yet — send again (UDP is lossy).
+                }
+            }
+            return null
+        } catch (e: Exception) {
+            return null
+        } finally {
+            try {
+                socket?.close()
+            } catch (e: Exception) {
+                // ignore
+            }
+            try {
+                if (lock?.isHeld == true) lock.release()
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Screens
+    // ------------------------------------------------------------------
+
+    private fun loadPos(host: String, port: Int, restore: Boolean) {
         errorLayout.visibility = View.GONE
         setupLayout.visibility = View.GONE
         webView.visibility = View.VISIBLE
-        webView.loadUrl("http://$host:3000/login")
+        loadHadError = false
+        // After a mid-session drop, go back to the page the user was
+        // on — the login cookie is still valid (the till's
+        // AUTH_SECRET never changes), so no re-login is needed.
+        val url = if (restore && !lastUrl.isNullOrEmpty()) lastUrl!! else "http://$host:$port/login"
+        webView.loadUrl(url)
     }
 
     private fun showSetup() {
@@ -97,13 +355,37 @@ class MainActivity : AppCompatActivity() {
         errorLayout.visibility = View.GONE
         setupLayout.visibility = View.VISIBLE
         hostInput.setText(prefs.getString(KEY_TILL_HOST, "") ?: "")
+        updateStatusText()
     }
 
     private fun showError() {
         webView.visibility = View.GONE
         setupLayout.visibility = View.GONE
         errorLayout.visibility = View.VISIBLE
+        updateStatusText()
     }
+
+    private fun updateStatusText() {
+        val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
+        if (setupLayout.visibility == View.VISIBLE) {
+            setupStatus.text = if (failCount == 0) {
+                getString(R.string.setup_searching)
+            } else {
+                getString(R.string.setup_not_found)
+            }
+        }
+        if (errorLayout.visibility == View.VISIBLE) {
+            errorStatus.text = if (host.isEmpty()) {
+                getString(R.string.setup_searching)
+            } else {
+                getString(R.string.retrying)
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Address helpers
+    // ------------------------------------------------------------------
 
     /** Accept "192.168.1.11", "http://192.168.1.11", "192.168.1.11:3000" etc. */
     private fun normalizeHost(raw: String): String {
@@ -111,6 +393,14 @@ class MainActivity : AppCompatActivity() {
         h = h.removePrefix("http://").removePrefix("https://")
         h = h.substringBefore("/").substringBefore(":")
         return h.trim()
+    }
+
+    /** Port from a manually typed address ("192.168.1.11:3000"), else the default. */
+    private fun extractPort(raw: String): Int {
+        val afterScheme = raw.trim().removePrefix("http://").removePrefix("https://")
+        val authority = afterScheme.substringBefore("/")
+        val portPart = authority.substringAfter(":", "")
+        return portPart.toIntOrNull() ?: DEFAULT_PORT
     }
 
     @Deprecated("Deprecated in Java")
@@ -124,5 +414,12 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val KEY_TILL_HOST = "till_host"
+        private const val KEY_TILL_PORT = "till_port"
+        private const val DEFAULT_PORT = 3000
+        private const val RETRY_DELAY_MS = 3000L
+        private const val DISCOVERY_PORT = 47474
+        private const val DISCOVERY_PROBE = "KKR-TILL-DISCOVER"
+        private const val REPLY_PREFIX = "KKR-TILL-HERE:"
+        private const val DISCOVERY_WINDOW_MS = 2400L
     }
 }
