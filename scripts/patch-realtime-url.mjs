@@ -39,7 +39,12 @@ const NEW = `  if (hostname === "localhost" || hostname === "127.0.0.1") {
 
 let src;
 try {
-  src = readFileSync(file, "utf8");
+  // Normalize CRLF -> LF first: the Windows CI runner (and the
+  // owner's build PC) clone the POS repo with git autocrlf on, so
+  // the checked-out file has CRLF line endings and the multi-line
+  // LF pattern below never matches (v0.1.22 build failed exactly
+  // here). Writing back LF is fine — Next.js builds either way.
+  src = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 } catch (e) {
   console.error(`PATCH FAILED: cannot read ${file}: ${e.message}`);
   process.exit(1);

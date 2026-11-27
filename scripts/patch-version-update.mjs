@@ -125,7 +125,13 @@ const USE_NEW = `              <span className="shell-navlabel">Log out</span>
 
 let src;
 try {
-  src = readFileSync(file, "utf8");
+  // Normalize CRLF -> LF first: the Windows CI runner (and the
+  // owner's build PC) clone the POS repo with git autocrlf on, so
+  // the checked-out file has CRLF line endings and the multi-line
+  // LF anchors below never match (the v0.1.22 build failed at the
+  // sibling realtime patch for exactly this reason). Writing back
+  // LF is fine — Next.js builds either way.
+  src = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 } catch (e) {
   console.error(`PATCH FAILED: cannot read ${file}: ${e.message}`);
   process.exit(1);
