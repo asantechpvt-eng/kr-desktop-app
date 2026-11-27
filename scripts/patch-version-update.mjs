@@ -36,6 +36,7 @@ const COMPONENT = `// Desktop app only (KKR Desktop POS shell): app version + Up
 // the till mid-service; the version line shows for everyone.
 function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
   const [version, setVersion] = useState<string | null>(null);
+  const [license, setLicense] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -46,6 +47,28 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       .invoke("get_app_version")
       .then((v: string) => {
         if (alive) setVersion(v);
+      })
+      .catch(() => {});
+    t.core
+      .invoke("get_license_info")
+      .then((raw: string) => {
+        if (!alive) return;
+        const info = JSON.parse(raw) as {
+          status: string;
+          expires: number;
+          trial_days_left: number;
+        };
+        if (info.status === "trial") {
+          setLicense("License: " + info.trial_days_left + " days left (trial)");
+        } else if (info.status === "active") {
+          const days = Math.max(
+            0,
+            Math.ceil((info.expires * 1000 - Date.now()) / 86400000),
+          );
+          setLicense("License: " + days + " days left");
+        } else {
+          setLicense("License: expired");
+        }
       })
       .catch(() => {});
     let unlisten: (() => void) | undefined;
@@ -99,6 +122,9 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       <p className="shell-navlabel px-3 text-xs text-faint">
         Version {version}
       </p>
+      {license && (
+        <p className="shell-navlabel px-3 text-xs text-faint">{license}</p>
+      )}
       {status && (
         <p className="shell-navlabel px-3 text-xs text-faint">{status}</p>
       )}

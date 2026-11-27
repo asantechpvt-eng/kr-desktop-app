@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.1.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.2.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -376,8 +376,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.1
-          path: installer/kkr-desktop-pos-setup-2.27.1.exe
+          name: kkr-desktop-pos-setup-2.27.2
+          path: installer/kkr-desktop-pos-setup-2.27.2.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -392,18 +392,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.1.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.2.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.1"
+            version = "2.27.2"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.1.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.2.exe"
               }
             }
           }
@@ -413,9 +413,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.1
+          name: kkr-desktop-update-2.27.2
           path: |
-            installer/kkr-desktop-pos-setup-2.27.1.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.2.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 

@@ -89,6 +89,17 @@ function DesktopLicenseGate() {
           Your license has expired. Send this machine code to AsanTech
           to get your key, then enter it below.
         </p>
+        {info.expires > 0 && (
+          <p className="mt-2 text-sm font-medium text-red-400">
+            Expired on{" "}
+            {new Date(info.expires * 1000).toLocaleDateString("en-PK", {
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            })}{" "}
+            — 0 days left
+          </p>
+        )}
         <p className="mt-4 text-sm text-muted">
           Machine code:{" "}
           <span className="font-bold text-ink">{info.machine_code}</span>
@@ -185,11 +196,23 @@ export default function DesktopLicenseCard() {
       setBusy(false);
     }
   };
+  const daysLeft =
+    info.status === "trial"
+      ? info.trial_days_left
+      : info.status === "active"
+        ? Math.max(0, Math.ceil((info.expires * 1000 - Date.now()) / 86400000))
+        : 0;
   const statusText =
     info.status === "trial"
-      ? "Trial — " + info.trial_days_left + " days left"
+      ? "Trial — " + daysLeft + " days left"
       : info.status === "active"
-        ? "Active — key #" + info.serial + ", valid until " + fmtDate(info.expires)
+        ? "Active — key #" +
+          info.serial +
+          ", " +
+          daysLeft +
+          " days left (valid until " +
+          fmtDate(info.expires) +
+          ")"
         : "Expired — enter a new key to continue";
   return (
     <section className="panel-sheen rounded-2xl border border-line bg-gradient-to-b from-raised/45 via-panel/95 to-panel p-5 shadow-xl">
