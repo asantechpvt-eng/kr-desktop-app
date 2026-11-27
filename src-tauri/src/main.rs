@@ -1111,9 +1111,12 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
 }
 
 /// App version shown in the POS sidebar footer (desktop only).
+/// Owner numbering starts at 2.27 (Nov 27) — show "2.27", not the
+/// semver "2.27.0" (a trailing ".0" is trimmed for display only).
 #[tauri::command]
 fn get_app_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    let v = env!("CARGO_PKG_VERSION");
+    v.strip_suffix(".0").unwrap_or(v).to_string()
 }
 
 /// Manual "Update" button (POS sidebar footer, owner/manager only):
