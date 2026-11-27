@@ -1110,6 +1110,63 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("open sync status: {e}"))
 }
 
+/// App version shown in the POS sidebar footer (desktop only).
+#[tauri::command]
+fn get_app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Manual "Update" button (POS sidebar footer, owner/manager only):
+/// check the update feed now. Returns "latest" or "error:<msg>".
+/// If a newer signed version exists it is downloaded + installed
+/// and the app restarts into it (this command never returns in
+/// that case). Emits "update-status" events so the UI can show
+/// progress: "checking", "found:<version>", "latest", "error:<msg>".
+/// Sidecars are stopped cleanly before the installer takes over —
+/// unlike the startup check (which runs before sidecars start), a
+/// manual update happens mid-session and must not orphan Postgres.
+#[tauri::command]
+async fn check_update_now(app: AppHandle) -> String {
+    use tauri::Emitter;
+    let _ = app.emit("update-status", "checking");
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => {
+            let msg = format!("error:{e}");
+            let _ = app.emit("update-status", &msg);
+            return msg;
+        }
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            log(&format!("Manual update check: {version} available — installing"));
+            let _ = app.emit("update-status", &format!("found:{version}"));
+            match update.download_and_install(|_, _| {}, || {}).await {
+                Ok(()) => {
+                    log("Manual update installed — stopping sidecars, exiting for the installer");
+                    shutdown_sidecars(&app);
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    let msg = format!("error:{e}");
+                    let _ = app.emit("update-status", &msg);
+                    msg
+                }
+            }
+        }
+        Ok(None) => {
+            let _ = app.emit("update-status", "latest");
+            "latest".to_string()
+        }
+        Err(e) => {
+            let msg = format!("error:{e}");
+            let _ = app.emit("update-status", &msg);
+            msg
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // App entry
 // ---------------------------------------------------------------------------
@@ -1131,7 +1188,7 @@ fn main() {
         .manage(AppState {
             sidecars: Mutex::new(Sidecars::default()),
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, activate_license])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, activate_license, get_app_version, check_update_now])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));

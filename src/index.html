@@ -21,6 +21,7 @@
     <div class="spin"></div>
     <p id="status">POS server start ho raha hai…</p>
     <p><small>Agar ye screen 1 minute se zyada rahe to app band kar ke dobara kholein.</small></p>
+    <p><small id="version"></small></p>
     <div id="license" style="display:none">
       <p><b>License required</b></p>
       <p>Machine code: <b id="machine-code"></b></p>
@@ -35,6 +36,9 @@
       function invoke(cmd, args) {
         return window.__TAURI__.core.invoke(cmd, args || {});
       }
+      invoke('get_app_version').then(function (v) {
+        document.getElementById('version').textContent = 'Version ' + v;
+      }).catch(function () {});
       invoke('get_license_status').then(function (s) {
         if (s && s.indexOf('locked:') === 0) {
           document.querySelector('.spin').style.display = 'none';

@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-0.1.21.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-0.1.22.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -79,6 +79,18 @@ jobs:
         id: patch_realtime
         run: |
           node scripts/patch-realtime-url.mjs pos-repo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only version + Update button patch: the POS sidebar
+      # footer shows the app version and (owner/manager only) an
+      # Update button wired to the shell's auto-update (owner,
+      # Nov 27). Inert in a normal browser — window.__TAURI__ exists
+      # only inside the desktop app. Fails loudly if upstream changed
+      # shape. The smoke test asserts the patch reached the bundle.
+      - name: Patch POS version + update button for desktop
+        id: patch_version
+        run: |
+          node scripts/patch-version-update.mjs pos-repo
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -308,6 +320,12 @@ jobs:
                 if (-not $ok) { throw "login page did not come up" }
                 $css = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-Object -First 1
                 if (-not $css) { throw "no CSS in .next/static (unstyled UI bug)" }
+                # Desktop version + Update button (owner, Nov 27): the
+                # build-time patch must have landed in the client
+                # bundle — the Tauri invoke name only exists if it did.
+                $verHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "get_app_version" -List | Select-Object -First 1
+                if (-not $verHit) { throw "version/update patch missing from bundle (get_app_version not found)" }
+                Write-Output "SMOKE VERSION PATCH OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -335,8 +353,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-0.1.21
-          path: installer/kkr-desktop-pos-setup-0.1.21.exe
+          name: kkr-desktop-pos-setup-0.1.22
+          path: installer/kkr-desktop-pos-setup-0.1.22.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -351,18 +369,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-0.1.21.exe"
+          $exe = "installer/kkr-desktop-pos-setup-0.1.22.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "0.1.21"
+            version = "0.1.22"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.21.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-0.1.22.exe"
               }
             }
           }
@@ -372,9 +390,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-0.1.21
+          name: kkr-desktop-update-0.1.22
           path: |
-            installer/kkr-desktop-pos-setup-0.1.21.exe.sig
+            installer/kkr-desktop-pos-setup-0.1.22.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -395,7 +413,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               for f in pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then

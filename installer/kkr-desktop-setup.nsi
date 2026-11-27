@@ -33,7 +33,7 @@
 !define APP_NAME "KKR Desktop POS"
 !define APP_EXE "kkr-desktop-pos.exe"
 !define COMPANY "AsanTech (Pvt) Ltd"
-!define VERSION "0.1.21"
+!define VERSION "0.1.22"
 !define INSTALL_DIR "$LOCALAPPDATA\KKR Desktop POS"
 !define APP_DIR ".\package"   ; packaging step assembles the files here
 
