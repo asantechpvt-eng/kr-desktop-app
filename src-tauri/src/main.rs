@@ -227,6 +227,7 @@ fn sync_state_path(app: &AppHandle) -> PathBuf {
 ///   <install>/resources/realtime/server.js (+ its node_modules)
 ///   <install>/resources/postgres/bin/{pg_ctl,initdb,postgres}.exe
 ///   <install>/resources/asanprint/AsanPrint.exe
+///   <install>/resources/media/<tenant_id>/<file> (bundled menu photos)
 /// Strip the Windows verbatim-path prefix (`\\?\`) that Tauri's
 /// resource_dir carries. Sidecars that shell out to sibling binaries
 /// (initdb -> `postgres -V`) break on `//?/`-prefixed paths ("The system
@@ -636,6 +637,50 @@ fn reset_stale_cluster(app: &AppHandle, state: &State<AppState>) -> Result<(), S
 // Node sidecar (Next.js standalone server)
 // ---------------------------------------------------------------------------
 
+/// Writable media dir for menu photos: <data_dir>/media.
+/// The POS serves photos from MEDIA_DIR/<tenant>/<file> and WRITES new
+/// uploads there too (lib/media.ts storePhoto), so the dir must live in
+/// the app data dir — the install dir is not a safe write target. The
+/// installer bundles the live KKR photos under resources/media; copy
+/// any missing ones in on start. Never overwrite: a photo the owner
+/// changed on this till must survive app updates. Non-fatal throughout:
+/// worst case the photos 404, exactly as before this existed.
+fn ensure_media(app: &AppHandle) -> PathBuf {
+    let media_dir = data_dir(app).join("media");
+    let bundled = resource(app, "media");
+    if bundled.is_dir() {
+        let mut copied = 0usize;
+        if let Ok(tenants) = std::fs::read_dir(&bundled) {
+            for tenant in tenants.flatten() {
+                let src_dir = tenant.path();
+                if !src_dir.is_dir() {
+                    continue;
+                }
+                let dst_dir = media_dir.join(tenant.file_name());
+                let _ = std::fs::create_dir_all(&dst_dir);
+                if let Ok(files) = std::fs::read_dir(&src_dir) {
+                    for file in files.flatten() {
+                        let dst = dst_dir.join(file.file_name());
+                        if !dst.exists() && std::fs::copy(file.path(), &dst).is_ok() {
+                            copied += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if copied > 0 {
+            log(&format!(
+                "Copied {copied} bundled menu photos into {}",
+                media_dir.display()
+            ));
+        }
+    } else {
+        log("No bundled media folder — menu photos will 404 until uploaded");
+    }
+    let _ = std::fs::create_dir_all(&media_dir);
+    media_dir
+}
+
 fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     let node_exe = resource(app, "node/node.exe");
     // Full standalone tree is staged (deps in pos-server/node_modules);
@@ -666,6 +711,9 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     );
     let secret = auth_secret(app)?;
     let publish_key = realtime_publish_key(app)?;
+    // Menu photos: bundled live photos copied into the writable
+    // app-data media dir; the POS serves + uploads from MEDIA_DIR.
+    let media_dir = ensure_media(app);
     let pos_server_dir = resource(app, "pos-server/apps/app");
     let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
@@ -691,6 +739,7 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         // does not exist on a desktop install).
         .env("REALTIME_URL", format!("http://127.0.0.1:{}", realtime_port()))
         .env("REALTIME_PUBLISH_KEY", &publish_key)
+        .env("MEDIA_DIR", &media_dir)
         .env("TZ", "Asia/Karachi")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))

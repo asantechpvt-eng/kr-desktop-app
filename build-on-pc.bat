@@ -156,6 +156,7 @@ mkdir installer\package\resources\pos-server
 mkdir installer\package\resources\realtime
 mkdir installer\package\resources\postgres
 mkdir installer\package\resources\db-init
+mkdir installer\package\resources\media
 
 copy /y src-tauri\target\release\kkr-desktop-pos.exe installer\package\ >nul
 if errorlevel 1 goto :fail
@@ -181,6 +182,11 @@ rem First-run provisioning: POS migrations + desktop seed
 copy /y "pos-repo\infra\db\init\*.sql" installer\package\resources\db-init\ >nul
 if errorlevel 1 goto :fail
 copy /y db-init\seed-first-run.sql installer\package\resources\db-init\ >nul
+if errorlevel 1 goto :fail
+
+rem Bundled menu photos (live KKR media, committed under media\<tenant>\).
+rem The shell copies them into the writable app-data media dir on start.
+xcopy /e /i /y "media\*" "installer\package\resources\media\" >nul
 if errorlevel 1 goto :fail
 
 if not exist build-cache mkdir build-cache

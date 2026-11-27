@@ -138,6 +138,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path installer/package/resources/realtime
             New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
             New-Item -ItemType Directory -Force -Path installer/package/resources/db-init
+            New-Item -ItemType Directory -Force -Path installer/package/resources/media
             Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
             # The FULL standalone tree, structure preserved: traced deps
             # live in standalone/node_modules (root) and server.js resolves
@@ -162,6 +163,15 @@ jobs:
             # install has no schema and the POS server cannot serve.
             Copy-Item pos-repo/infra/db/init/*.sql installer/package/resources/db-init/
             Copy-Item db-init/seed-first-run.sql installer/package/resources/db-init/
+            # Bundled menu photos (live KKR media volume, committed under
+            # media/<tenant>/). The seed's menu_items.image_url values
+            # point at /api/media/<tenant>/<file>; without the files the
+            # till shows broken photos. The shell copies these into the
+            # writable app-data media dir on start (MEDIA_DIR).
+            Copy-Item -Recurse media/* installer/package/resources/media/
+            $mediaCount = (Get-ChildItem -Recurse -File installer/package/resources/media).Count
+            if ($mediaCount -eq 0) { throw "No media files staged — menu photos would 404" }
+            Write-Output "Staged $mediaCount media files"
             # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
             Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
             Expand-Archive node.zip -DestinationPath node-tmp

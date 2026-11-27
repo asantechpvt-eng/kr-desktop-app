@@ -364,3 +364,24 @@ realtime (Socket.IO) service, so the UI socket never connected. Fixed:
   (`env: POS_REF`) and build-on-pc.bat (`POS_REF`) now check out the live
   SHA after cloning. Re-pin after each live ship: re-read DEPLOYED_REF on
   the VPS, update POS_REF in both files.
+
+## Bundled menu photos (Nov 27, 2026)
+
+- The full-copy seed (3a12c2b) copied `menu_items.image_url` values but
+  the photo FILES lived only in the VPS media volume — desktop photos
+  404'd. Fetched read-only from the MAIN volume (`kkr-pos_main_media_data`
+  → /repo/uploads in `kkr-pos-main-app-1`): **116 JPGs, ~17 MB**, tenant
+  folder only. Committed at `media/<tenant-id>/` in this repo (the GitHub
+  runner cannot reach the VPS, so the files must be in git).
+- POS serving: `MEDIA_DIR` env → `<MEDIA_DIR>/<tenant>/<file>`, served by
+  `GET /api/media/:tenant/:file` (lib/media.ts). Uploads also WRITE to
+  MEDIA_DIR, so the shell sets `MEDIA_DIR=%APPDATA%\com.asantech.kkr-desktop\media`
+  (writable) and `ensure_media()` in main.rs copies bundled photos in on
+  start — never overwriting, so owner-changed photos survive updates.
+- Staged to `resources/media/` by BOTH the GitHub workflow (with a
+  zero-files fail guard) and build-on-pc.bat.
+- Verified: 116 files fetched == 116 in repo == 116 distinct
+  `/api/media/...` URLs in the seed, 0 missing; all valid JPEG magic.
+- Refresh path: re-fetch the tenant folder from the VPS volume the same
+  way and replace `media/<tenant-id>/` (photos added on live after
+  Nov 27 are NOT in the bundle until then).
