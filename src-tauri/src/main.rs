@@ -1218,6 +1218,24 @@ fn get_app_version() -> String {
     v.strip_suffix(".0").unwrap_or(v).to_string()
 }
 
+/// Till address for the tablet QR pairing (owner, Nov 28: mobiles
+/// must NOT type the till address — the desktop shows a QR, the
+/// tablet app scans it and connects). Returns "http://<lan-ip>:<port>"
+/// using the primary LAN IPv4 (UDP-connect trick: connect() on a UDP
+/// socket sends nothing, it only picks the outbound interface).
+/// Falls back to 127.0.0.1 if no LAN interface is up.
+#[tauri::command]
+fn get_till_address() -> String {
+    let ip = std::net::UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:80")?;
+            s.local_addr()
+        })
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "127.0.0.1".to_string());
+    format!("http://{}:{}", ip, pos_port())
+}
+
 /// Passive update check for the sidebar badge (owner, Nov 28):
 /// asks the update feed whether a newer version exists WITHOUT
 /// downloading or installing anything. Returns "available:<v>",
@@ -1309,7 +1327,7 @@ fn main() {
         .manage(AppState {
             sidecars: Mutex::new(Sidecars::default()),
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));

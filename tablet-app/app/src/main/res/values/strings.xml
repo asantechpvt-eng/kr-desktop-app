@@ -11,4 +11,6 @@
     <string name="retrying">Dobara try ho raha hai…</string>
     <string name="retry">Dobara try karein</string>
     <string name="change_address">Address badlein</string>
+    <string name="scan_qr">QR Scan karein</string>
+    <string name="scan_prompt">Till PC par Settings mein QR dikhayein — usi ko scan karein</string>
 </resources>

@@ -26,6 +26,16 @@
             android:textSize="24sp"
             android:textStyle="bold" />
 
+        <!-- QR pairing (owner, Nov 28): scan the QR shown on the
+             till PC (Settings -> Tablet Connect) — no typing. -->
+        <Button
+            android:id="@+id/scan_qr_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/scan_qr"
+            android:textSize="22sp" />
+
         <EditText
             android:id="@+id/host_input"
             android:layout_width="match_parent"
@@ -106,6 +116,14 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
             android:text="@string/change_address"
+            android:textSize="20sp" />
+
+        <Button
+            android:id="@+id/scan_qr_button_error"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/scan_qr"
             android:textSize="20sp" />
     </LinearLayout>
 </FrameLayout>

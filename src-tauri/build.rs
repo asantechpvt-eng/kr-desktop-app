@@ -16,6 +16,7 @@ fn main() {
             "get_app_version",
             "check_update_now",
             "check_update_available",
+            "get_till_address",
         ]),
     ))
     .expect("failed to run tauri-build");

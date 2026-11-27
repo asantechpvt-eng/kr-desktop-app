@@ -19,6 +19,8 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import com.google.zxing.integration.android.IntentIntegrator
+import com.google.zxing.integration.android.IntentResult
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
@@ -45,6 +47,10 @@ import java.net.URL
  *    "KKR-TILL-HERE:<port>"). First run needs no typing at all when
  *    the till is on the same LAN; the manual address entry stays as
  *    a fallback.
+ *  - QR PAIRING (owner, Nov 28): "QR Scan karein" scans the QR the
+ *    till PC shows in Settings -> Tablet Connect (its LAN address)
+ *    and connects — for when discovery cannot reach (chained
+ *    routers) or a brand-new mobile must be paired. Still no typing.
  *  - Whenever the till is unreachable (error screen, or a main-frame
  *    failure mid-session because the PC restarted), a retry loop
  *    probes the saved host every ~3 s and re-runs discovery every
@@ -177,6 +183,11 @@ class MainActivity : AppCompatActivity() {
             // if a till answers, we connect by ourselves.
             startRetryLoop()
         }
+        // QR pairing (owner, Nov 28): scan the QR shown on the till
+        // PC (Settings -> Tablet Connect) — no address typing.
+        val scanClick = View.OnClickListener { startQrScan() }
+        findViewById<Button>(R.id.scan_qr_button).setOnClickListener(scanClick)
+        findViewById<Button>(R.id.scan_qr_button_error).setOnClickListener(scanClick)
 
         val saved = prefs.getString(KEY_TILL_HOST, "") ?: ""
         if (saved.isEmpty()) {
@@ -421,6 +432,44 @@ class MainActivity : AppCompatActivity() {
         val authority = afterScheme.substringBefore("/")
         val portPart = authority.substringAfter(":", "")
         return portPart.toIntOrNull() ?: DEFAULT_PORT
+    }
+
+    // ------------------------------------------------------------------
+    // QR pairing (owner, Nov 28): the till PC shows a QR of its
+    // address (Settings -> Tablet Connect); scanning it connects
+    // this tablet — nobody types an IP address.
+    // ------------------------------------------------------------------
+
+    private fun startQrScan() {
+        IntentIntegrator(this)
+            .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
+            .setPrompt(getString(R.string.scan_prompt))
+            .setBeepEnabled(false)
+            .setOrientationLocked(false)
+            .initiateScan()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        val result: IntentResult? = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
+        val contents = result?.contents
+        if (!contents.isNullOrEmpty()) {
+            val host = normalizeHost(contents)
+            if (host.isNotEmpty()) {
+                val port = extractPort(contents)
+                prefs.edit()
+                    .putString(KEY_TILL_HOST, host)
+                    .putInt(KEY_TILL_PORT, port)
+                    .apply()
+                failCount = 0
+                stopRetryLoop()
+                loadPos(host, port, restore = false)
+                return
+            }
+        }
+        // Cancelled or unreadable — the auto-retry/discovery loop
+        // keeps running behind the setup/error screen.
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     @Deprecated("Deprecated in Java")

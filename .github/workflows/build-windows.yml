@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.5.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.6.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -107,6 +107,17 @@ jobs:
         id: patch_license
         run: |
           node scripts/patch-license.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-license.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only QR pairing (owner, Nov 28): Settings shows a
+      # QR of the till address; the tablet app scans it and connects
+      # — no manual address typing. Runs after patch_license (it
+      # anchors on the License card lines). Inert in a normal
+      # browser. The smoke test asserts the patch reached the bundle.
+      - name: Patch POS QR pairing for desktop
+        id: patch_qr
+        run: |
+          node scripts/patch-qr-pairing.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-qr.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Desktop-only border radius (owner, Nov 28): every button
@@ -410,6 +421,12 @@ jobs:
                 $licHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "get_license_info" -List | Select-Object -First 1
                 if (-not $licHit) { throw "license patch missing from bundle (get_license_info not found)" }
                 Write-Output "SMOKE LICENSE PATCH OK"
+                # QR pairing (owner, Nov 28): the Settings QR card
+                # must be in the bundle — the Tauri invoke name only
+                # exists if the patch landed.
+                $qrHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "get_till_address" -List | Select-Object -First 1
+                if (-not $qrHit) { throw "QR pairing patch missing from bundle (get_till_address not found)" }
+                Write-Output "SMOKE QR PATCH OK"
                 # Desktop border radius (owner, Nov 28): the 5px
                 # button/field rule must be in the built CSS.
                 $radHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "border-radius:5px!important" -List | Select-Object -First 1
@@ -459,8 +476,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.5
-          path: installer/kkr-desktop-pos-setup-2.27.5.exe
+          name: kkr-desktop-pos-setup-2.27.6
+          path: installer/kkr-desktop-pos-setup-2.27.6.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -475,18 +492,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { Write-Host "signing secrets not set — skipping"; exit 0 }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.5.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.6.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.5"
+            version = "2.27.6"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.5.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.6.exe"
               }
             }
           }
@@ -496,9 +513,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.5
+          name: kkr-desktop-update-2.27.6
           path: |
-            installer/kkr-desktop-pos-setup-2.27.5.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.6.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -519,9 +536,9 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_design2=${{ steps.patch_design2.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_design2=${{ steps.patch_design2.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
-              for f in patch-realtime.log patch-version.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
+              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-design2.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
                   echo ""
                   echo "----- $f (last 120 lines) -----"
