@@ -10,8 +10,8 @@
 //    in the bill grid's Rate cell, and only for items whose
 //    Allow Price Change flag is ON (patch-allow-price-change +
 //    db-init/902). Focus returns to Code after every add.
-//  - The "/" key cycles focus Code → Item search → Round off →
-//    Tendered → Code.
+//  - The "/" key cycles focus Code → Item search → Qty → Round
+//    off → Tendered → Code.
 //  - Professional bordering: full-strength line variables on
 //    every field/panel (light-theme readable), BILL + PAYMENT
 //    as defined rail panels, edge-to-edge layout kept.
@@ -21,6 +21,19 @@
 //    Print Bill, F7 Hold, F8 Void, F10, F11, F12) are untouched
 //    and never double-fire. Keys show on the buttons.
 //  - De-congested top block: bigger gaps/padding, taller fields.
+//  - Nov 29 batch (owner testing 2.27.13): the Code field gets
+//    its OWN dropdown (exactly like the name dropdown, from
+//    the code — the one-line preview is gone) and the Item
+//    field answers NAMES only (the shared lookup also matched
+//    codes, which read as the Code field leaking into the
+//    search field); entry captions removed; Qty stepper
+//    arrows + +/- keys that work from the entry fields (the
+//    just-added line is selected on add); a Code column in
+//    the bill grid; an "Items: N · Qty: M" count line; a
+//    transient "Added: <name> × <qty>" confirmation (fixed
+//    height — never shifts layout); prominent green Change;
+//    rail padding + bigger Total (patch-desktop-ui); focus
+//    lands in Code after a successful Pay.
 // Desktop builds only — the live web POS is never patched.
 //
 // Usage: node scripts/patch-classic-entry.mjs <pos-repo-dir>
@@ -46,7 +59,7 @@ const EDITS = [
     classicFile,
     `import { formatPaisa, rupeesToPaisa } from "@/lib/money";`,
     `import { formatPaisa, paisaToRupeesInput, rupeesToPaisa } from "@/lib/money";
-import { codeMatchTier, normalizeCodeDigits } from "@/lib/item-search";
+import { codeMatchTier, itemDisplayCode, normalizeCodeDigits, normalizeNameText } from "@/lib/item-search";
 import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     1,
   ],
@@ -101,8 +114,17 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // new code or name unbinds Qty back to "next add" defaults.
   const codeRef: RefObject<HTMLInputElement | null> = useRef(null);
   const [codeQuery, setCodeQuery] = useState("");
+  const [codeHighlight, setCodeHighlight] = useState(0);
   const [lastAddedItemId, setLastAddedItemId] = useState<string | null>(null);
   const [entryQtyText, setEntryQtyText] = useState("1");
+  // Desktop (owner, Nov 29 2026): the transient "Added: <name>
+  // × <qty>" confirmation under the entry row (fixed-height
+  // line — it never shifts the layout), and the add counter
+  // that keys the select-the-just-added-line effect (once per
+  // add, never fighting later arrow-key selection).
+  const [addedNote, setAddedNote] = useState<string | null>(null);
+  const [addSeq, setAddSeq] = useState(0);
+  const selectedAddSeqRef = useRef(0);
   const justAddedLine =
     lastAddedItemId === null
       ? undefined
@@ -144,18 +166,40 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     if (bySku !== -1) return bySku;
     return items.findIndex((item, i) => codeMatchTier(item, i, q) === 0);
   };
-  // The item a typed code resolves to — shown under the Code
-  // field as the cashier types, so a valid code visibly SHOWS
-  // its item before Enter (owner, Nov 29 2026: "item ni show
-  // ho rhy code sy").
-  const codeMatch = useMemo(() => {
+  // The Code field's own dropdown matches (owner, Nov 29 2026:
+  // "same jasy search name sy drop down ata h wasy e code sy
+  // ay" — exactly like the name-search dropdown, from the
+  // code). The exact code (resolveCodeIndex — the item's own
+  // sku wins) leads; the other code matches follow in tier
+  // order (exact code → partial code), best 8. NAME matches
+  // never appear here — the Code field answers codes only,
+  // exactly as the Item field now answers names only.
+  const codeOptions = useMemo(() => {
     const q = codeQuery.trim();
-    if (!q) return null;
-    const idx = resolveCodeIndex(allItems, q);
-    return idx === -1 ? null : allItems[idx];
+    if (!q) return [] as { item: ItemRow; index: number }[];
+    const seen = new Set<string>();
+    const out: { item: ItemRow; index: number }[] = [];
+    const exactIdx = resolveCodeIndex(allItems, q);
+    if (exactIdx !== -1) {
+      out.push({ item: allItems[exactIdx], index: exactIdx });
+      seen.add(allItems[exactIdx].id);
+    }
+    for (const tier of [0, 1] as const) {
+      allItems.forEach((item, index) => {
+        if (out.length >= 8 || seen.has(item.id)) return;
+        if (codeMatchTier(item, index, q) === tier) {
+          out.push({ item, index });
+          seen.add(item.id);
+        }
+      });
+    }
+    return out;
     // resolveCodeIndex is a stable pure helper over its args.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [codeQuery, allItems]);`,
+  }, [codeQuery, allItems]);
+  useEffect(() => {
+    setCodeHighlight(0);
+  }, [codeQuery]);`,
     1,
   ],
   // ---- clearEntry also clears the Code field; focus to Code.
@@ -177,6 +221,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     1,
   ],
   // ---- Mount focus goes to the Code field (Candela flow).
+  // ---- The just-added line becomes the selected line (so
+  // +/- and the arrows act on the line just punched), once
+  // per add; the "Added:" confirmation clears itself.
   [
     classicFile,
     `  useEffect(() => {
@@ -184,7 +231,31 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   }, []);`,
     `  useEffect(() => {
     codeRef.current?.focus();
-  }, []);`,
+  }, []);
+  // Desktop (owner, Nov 29 2026): the just-added line becomes
+  // the selected line — +/- and the arrows act on the line
+  // the cashier just punched (Candela flow). Keyed on the add
+  // counter so it fires once per add and never fights later
+  // arrow-key selection; retries on cart changes until the
+  // fresh line lands.
+  useEffect(() => {
+    if (addSeq === 0 || selectedAddSeqRef.current === addSeq) return;
+    if (lastAddedItemId === null) return;
+    const line = [...cartLines]
+      .reverse()
+      .find((l) => l.item?.id === lastAddedItemId);
+    if (!line) return;
+    selectedAddSeqRef.current = addSeq;
+    setSelectedLineKey(line.key);
+  }, [addSeq, cartLines, lastAddedItemId]);
+  // Desktop (owner, Nov 29 2026): the "Added: <name> × <qty>"
+  // confirmation clears itself after 2.5s — a new add restarts
+  // the timer through the state change.
+  useEffect(() => {
+    if (!addedNote) return;
+    const t = setTimeout(() => setAddedNote(null), 2500);
+    return () => clearTimeout(t);
+  }, [addedNote]);`,
     1,
   ],
   // ---- Adds record the just-added item; focus returns to Code.
@@ -199,6 +270,8 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     `  const addEntryItem = (target: ItemRow) => {
     onAddItemQty(target, entryQty);
     setLastAddedItemId(target.id);
+    setAddSeq((s) => s + 1);
+    setAddedNote(\`Added: \${target.name} × \${entryQty}\`);
     onSearch("");
     setCodeQuery("");
     setEntryQty(1);
@@ -217,6 +290,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     `  const addEntryDeal = (deal: DealRow) => {
     onAddDeal(deal);
     setLastAddedItemId(null);
+    setAddedNote(\`Added: \${deal.name}\`);
     onSearch("");
     setCodeQuery("");
     setEntryQty(1);
@@ -245,24 +319,34 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     const q = codeQuery.trim();
     if (!q) return;
     setEntryError(null);
-    const idx = resolveCodeIndex(allItems, q);
-    if (idx === -1) {
+    const target = codeOptions[codeHighlight] ?? codeOptions[0];
+    if (!target) {
       setEntryError(\`No item with code "\${q}" — check the code and try again.\`);
       return;
     }
-    addEntryItem(allItems[idx]);
+    addEntryItem(target.item);
   };
   const onCodeKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
       submitCode();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      // The code box is where focus sits after every add — the
-      // arrows move the bill-row selection from here too (the
-      // same rule as the name box; moveSelection runs on the
-      // key press, long after its const is initialised).
+      // The code dropdown OPEN: the arrows move its highlight
+      // (the dropdown owns them, exactly like the name box).
+      // CLOSED: the arrows move the bill-row selection — the
+      // code box is where focus sits after every add (the same
+      // rule as the name box; moveSelection runs on the key
+      // press, long after its const is initialised).
       e.preventDefault();
-      moveSelection(e.key === "ArrowUp" ? -1 : 1);
+      if (codeOptions.length > 0) {
+        setCodeHighlight((h) =>
+          e.key === "ArrowDown"
+            ? Math.min(codeOptions.length - 1, h + 1)
+            : Math.max(0, h - 1),
+        );
+      } else {
+        moveSelection(e.key === "ArrowUp" ? -1 : 1);
+      }
     } else if (e.key === "Escape") {
       e.preventDefault();
       if (codeQuery.trim()) clearEntry();
@@ -286,6 +370,21 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     else if (justAddedLine.item?.allow_partial_qty)
       onSetQty(justAddedLine.key, n);
     else onSetQty(justAddedLine.key, Math.max(1, Math.round(n)));
+  };
+  // Desktop (owner, Nov 29 2026): the Qty field's stepper
+  // arrows — bound: step the just-added line's quantity by 1
+  // (the same onSetQty rules as the grid cell: 0 removes the
+  // line); unbound: step the next add's quantity (min 1). A
+  // weight line's grams are set in the grid, never here.
+  const stepEntryQty = (dir: 1 | -1) => {
+    setEntryError(null);
+    if (entryBound && justAddedLine) {
+      if (justAddedLine.byWeight) return;
+      const next = Math.round((justAddedLine.qty + dir) * 1000) / 1000;
+      onSetQty(justAddedLine.key, Math.max(0, next));
+      return;
+    }
+    setEntryQty((q) => Math.max(1, q + dir));
   };
   // Keep the bound Qty box showing the line's live quantity
   // (an edit in the grid shows here too).
@@ -312,7 +411,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   };`,
     1,
   ],
-  // ---- Entry row JSX: Code | Item | Qty | Price with captions.
+  // ---- Entry row JSX: Code | Item | Qty | Price (no captions;
+  // Code gets its own dropdown; Qty gets stepper arrows; the
+  // "Added:" confirmation line sits under the form).
   [
     classicFile,
     `        <form
@@ -366,12 +467,15 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
           </div>
         </form>`,
     `        {/* Desktop (owner, Nov 29 2026): Candela-style entry row —
-            Code | Item search | Qty | Price. Code + Enter adds by
-            item code (the matched item shows under the Code field
-            as it is typed); name + Enter adds as before; after an
-            add, Qty edits the just-added line (CashCarry flow)
-            while Price is a read-only readout of that line's
-            rate — it sets nothing. */}
+            Code | Item search | Qty | Price, with NO captions
+            above the fields (owner: they only waste space — the
+            placeholders + aria-labels say what each box is).
+            Code + Enter adds by item code, with its own dropdown
+            under the field (exactly like the name dropdown);
+            name + Enter adds as before; after an add, Qty edits
+            the just-added line (CashCarry flow) while Price is a
+            read-only readout of that line's rate — it sets
+            nothing. */}
         <form
           className="grid items-end gap-3 lg:grid-cols-[110px_minmax(0,1fr)_110px_130px]"
           onSubmit={(e) => {
@@ -379,13 +483,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
             submitEntry();
           }}
         >
-          <div>
-            <label
-              htmlFor="classic-entry-code"
-              className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-faint"
-            >
-              Code
-            </label>
+          <div className="relative">
             <input
               id="classic-entry-code"
               ref={codeRef}
@@ -401,20 +499,61 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
               }}
               onKeyDown={onCodeKeyDown}
               aria-label="Item code — type the code, Enter adds the item"
+              aria-expanded={codeOptions.length > 0}
+              aria-controls="classic-code-matches"
+              role="combobox"
+              aria-autocomplete="list"
             />
-            {codeMatch && (
-              <p className="desktop-code-preview mt-1 break-words text-xs font-semibold text-ink">
-                {codeMatch.name} — {formatPaisa(codeMatch.price_paisa)}
-              </p>
+            {codeOptions.length > 0 && (
+              <ul
+                id="classic-code-matches"
+                role="listbox"
+                aria-label="Matching items by code"
+                className="desktop-code-matches absolute left-0 top-full z-30 mt-1 w-[300px] max-w-[80vw] overflow-hidden rounded-xl border border-line bg-panel shadow-xl"
+              >
+                {codeOptions.map((opt, i) => (
+                  <li
+                    key={opt.item.id}
+                    role="option"
+                    aria-selected={i === codeHighlight}
+                  >
+                    <button
+                      type="button"
+                      className={\`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm \${
+                        i === codeHighlight
+                          ? "bg-(--desi-sel-bg)"
+                          : "hover:bg-raised"
+                      }\`}
+                      onMouseDown={(e) => {
+                        // MouseDown fires before the input blurs, so
+                        // the pick lands before the dropdown closes.
+                        e.preventDefault();
+                        setEntryError(null);
+                        addEntryItem(opt.item);
+                      }}
+                      onMouseEnter={() => setCodeHighlight(i)}
+                    >
+                      <span className="min-w-0">
+                        <span className="block break-words font-semibold text-ink">
+                          {opt.item.name}
+                        </span>
+                        <span className="block text-xs text-muted">
+                          {itemDisplayCode(opt.item.sku, opt.index)}
+                          {opt.item.sell_by_weight
+                            ? \` · \${formatPaisa(perKgRatePaisa(opt.item.price_paisa, opt.item.variants))} /kg\`
+                            : ""}
+                        </span>
+                      </span>
+                      <span className="tnum shrink-0 font-bold text-ink">
+                        {formatPaisa(opt.item.price_paisa)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
           <div>
-            <label
-              htmlFor="classic-entry-name"
-              className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-faint"
-            >
-              Item
-            </label>
             <input
               id="classic-entry-name"
               ref={entryRef}
@@ -436,39 +575,85 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
             />
           </div>
           <div>
-            <label
-              htmlFor="classic-entry-qty"
-              className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-faint"
-            >
-              Qty
-            </label>
-            <input
-              id="classic-entry-qty"
-              className={entryInputCls}
-              style={{ marginTop: 0 }}
-              type="text"
-              inputMode="decimal"
-              value={entryBound ? entryQtyText : String(entryQty)}
-              onChange={(e) => {
-                if (entryBound) setEntryQtyText(e.target.value);
-                else
-                  setEntryQty(
-                    Math.max(1, Math.floor(Number(e.target.value) || 1)),
-                  );
-              }}
-              onBlur={() => commitEntryQty()}
-              onKeyDown={onQtyKeyDown}
-              disabled={entryBound && (justAddedLine?.byWeight ?? false)}
-              aria-label="Quantity — Enter adds the item, or edits the last line"
-            />
+            <div className="relative">
+              <input
+                id="classic-entry-qty"
+                className={entryInputCls + " pr-8"}
+                style={{ marginTop: 0 }}
+                type="text"
+                inputMode="decimal"
+                value={entryBound ? entryQtyText : String(entryQty)}
+                onChange={(e) => {
+                  if (entryBound) setEntryQtyText(e.target.value);
+                  else
+                    setEntryQty(
+                      Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                    );
+                }}
+                onBlur={() => commitEntryQty()}
+                onKeyDown={onQtyKeyDown}
+                disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                aria-label="Quantity — Enter adds the item, or edits the last line"
+              />
+              {/* Desktop (owner, Nov 29 2026): visible stepper
+                  arrows — bound they step the just-added line,
+                  unbound the next add's quantity. MouseDown +
+                  preventDefault keeps focus in the field (no
+                  blur-commit race); tabIndex -1 keeps the Tab
+                  order Code → Item → Qty → Price. */}
+              <span className="absolute right-1 top-1/2 flex -translate-y-1/2 flex-col">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    stepEntryQty(1);
+                  }}
+                  className="flex h-4 w-5 items-center justify-center rounded text-muted transition hover:bg-raised hover:text-ink disabled:opacity-40"
+                  aria-label="Quantity plus"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3 w-3"
+                  >
+                    <path d="M6 15l6-6 6 6" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    stepEntryQty(-1);
+                  }}
+                  className="flex h-4 w-5 items-center justify-center rounded text-muted transition hover:bg-raised hover:text-ink disabled:opacity-40"
+                  aria-label="Quantity minus"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-3 w-3"
+                  >
+                    <path d="M6 9l6 6 6-6" />
+                  </svg>
+                </button>
+              </span>
+            </div>
           </div>
           <div>
-            <label
-              htmlFor="classic-entry-price"
-              className="mb-1 block text-[11px] font-bold uppercase tracking-wide text-faint"
-            >
-              Price
-            </label>
             <input
               id="classic-entry-price"
               className={entryInputCls}
@@ -486,7 +671,16 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
               aria-label="Price — the last added line's rate (change it in the bill grid)"
             />
           </div>
-        </form>`,
+        </form>
+        {/* Desktop (owner, Nov 29 2026): the "Added: <name> ×
+            <qty>" confirmation — a FIXED-height line, so it
+            never shifts the layout when it appears or clears. */}
+        <div
+          className="desktop-added-note mt-1 h-5 text-xs font-semibold text-(--desi-good-text)"
+          aria-live="polite"
+        >
+          {addedNote ?? ""}
+        </div>`,
     1,
   ],
   // ---- Dropdown item names are NEVER truncated (owner rule).
@@ -679,6 +873,8 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   const classicKeysRef = useRef({
     overlaysOpen: false,
     dropdownOpen: false,
+    codeEmpty: true,
+    searchEmpty: true,
     mappedKeys: [] as string[],
     cycleFocus: () => {},
     run: (_id: string) => {},
@@ -688,13 +884,15 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       overlaysOpen:
         anyPanelOpen || cashierFeature !== null || exitArmed || newOrderArmed,
       dropdownOpen: entryOptions.length > 0,
+      codeEmpty: codeQuery === "",
+      searchEmpty: search === "",
       mappedKeys: Object.values(shortcuts),
       // Desktop (owner, Nov 29 2026): "/" cycles focus Code →
-      // Item search → Round off → Tendered → Code. Round off is
-      // the rail's manual box when it is enabled, else its
-      // toggle. Fields that are not on screen (Tendered hides
-      // for non-cash tenders) are skipped; when focus is in none
-      // of them, the first press lands on Code.
+      // Item search → Qty → Round off → Tendered → Code. Round
+      // off is the rail's manual box when it is enabled, else
+      // its toggle. Fields that are not on screen (Tendered
+      // hides for non-cash tenders) are skipped; when focus is
+      // in none of them, the first press lands on Code.
       cycleFocus: () => {
         const roundEl = document.getElementById(
           "classic-round-to",
@@ -702,6 +900,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         const order = [
           "classic-entry-code",
           "classic-entry-name",
+          "classic-entry-qty",
           roundEl && !roundEl.disabled
             ? "classic-round-to"
             : "classic-round-off-toggle",
@@ -823,13 +1022,20 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
             break;
           }
           case "qty-plus": {
-            const line = cartLines.find((l) => l.key === selectedLineKey);
+            // The selected line; before any selection exists,
+            // the just-added line (the one the cashier just
+            // punched — it is also selected on add now).
+            const line =
+              cartLines.find((l) => l.key === selectedLineKey) ??
+              justAddedLine;
             if (line && !line.byWeight)
               onSetQty(line.key, Math.round((line.qty + 1) * 1000) / 1000);
             break;
           }
           case "qty-minus": {
-            const line = cartLines.find((l) => l.key === selectedLineKey);
+            const line =
+              cartLines.find((l) => l.key === selectedLineKey) ??
+              justAddedLine;
             if (line && !line.byWeight)
               onSetQty(
                 line.key,
@@ -897,9 +1103,25 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
           target.tagName === "SELECT" ||
           target.tagName === "TEXTAREA" ||
           target.isContentEditable === true);
-      // "/" cycles focus (Code → Search → Round off → Tendered)
-      // from anywhere on the counter — but never while the
-      // search dropdown owns the keys, and it never types "/".
+      // Desktop (owner, Nov 29 2026): +/- must work from the
+      // entry fields too — after an add, focus sits in the
+      // Code field, and Plus there must grow the selected
+      // line ("plus press krny sy quantity increase honi
+      // chahye"). They count as qty keys only while that
+      // field is EMPTY (a typed code/name may legitimately
+      // contain "-" or "+"); the Qty field always counts
+      // (a "+" or "-" can never be part of a quantity). Every
+      // other text field keeps its native keys, and Delete
+      // never fires from a field (it deletes text there).
+      const entryField =
+        target !== null &&
+        ((target.id === "classic-entry-code" && st.codeEmpty) ||
+          (target.id === "classic-entry-name" && st.searchEmpty) ||
+          target.id === "classic-entry-qty");
+      // "/" cycles focus (Code → Search → Qty → Round off →
+      // Tendered) from anywhere on the counter — but never
+      // while the search dropdown owns the keys, and it never
+      // types "/".
       if (!e.altKey && e.key === "/") {
         if (st.dropdownOpen) return;
         e.preventDefault();
@@ -913,10 +1135,10 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         id = e.key === "F1" ? "help" : "new-order";
       } else if (e.altKey && !typing) {
         id = ALT_KEYS[e.key.toLowerCase()] ?? null;
-      } else if (!e.altKey && !typing) {
+      } else if (!e.altKey && (!typing || entryField)) {
         if (e.key === "+" || e.key === "=") id = "qty-plus";
         else if (e.key === "-") id = "qty-minus";
-        else if (e.key === "Delete") id = "line-delete";
+        else if (e.key === "Delete" && !typing) id = "line-delete";
       }
       if (!id) return;
       e.preventDefault();
@@ -1378,7 +1600,7 @@ function ShortcutsList({ shortcuts }: { shortcuts: TillShortcuts }) {
   const classicKeys: [string, string][] = [
     ["F1", "Shortcuts — this list"],
     ["F2", "New Order"],
-    ["Slash", "Move: Code → Search → Round off → Tendered"],
+    ["Slash", "Move: Code → Search → Qty → Round off → Tendered"],
     ["Alt + T", "Table"],
     ["Alt + W", "Waiter Orders"],
     ["Alt + R", "Retrieve — held and saved bills"],
@@ -1472,7 +1694,7 @@ function CashierMenu({`,
   [
     classicFile,
     `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-2xl border border-line bg-panel p-1.5 shadow-md">`,
-    `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-[5px] border border-line3 bg-panel p-2 shadow-md">`,
+    `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-[5px] border border-line3 bg-panel px-3 py-2.5 shadow-md">`,
     1,
   ],
   [
@@ -1487,7 +1709,7 @@ function CashierMenu({`,
     classicFile,
     `          <div className="border-t border-line pt-1.5">
             <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
-    `          <div className="mt-1.5 rounded-[5px] border border-line3 bg-inset/40 p-2">
+    `          <div className="mt-1.5 rounded-[5px] border border-line3 bg-inset/40 px-3 py-2.5">
             <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
     1,
   ],
@@ -1535,6 +1757,7 @@ function CashierMenu({`,
     `function ClassicBillRow({
   line,
   index,
+  codeLabel,
   selected,
   onSelect,
   onSetQty,
@@ -1544,6 +1767,7 @@ function CashierMenu({`,
 }: {
   line: DesiCartLineView;
   index: number;
+  codeLabel: string;
   selected: boolean;
   onSelect: () => void;
   onSetQty: (key: string, qty: number) => void;
@@ -1559,6 +1783,7 @@ function CashierMenu({`,
                   // Round 14: the row's portion buttons use the`,
     `                  onSetQty={onSetQty}
                   onSetLinePrice={onSetLinePrice}
+                  codeLabel={codeLabelOf(l)}
                   // Round 14: the row's portion buttons use the`,
     1,
   ],
@@ -1710,6 +1935,162 @@ function CashierMenu({`,
    *  price from the bill grid's Rate cell (Allow Price Change
    *  items only). Optional — only the Classic grid uses it. */
   onSetLinePrice?: (key: string, unitPricePaisa: number) => void;`,
+    1,
+  ],
+  // ---- Nov 29 batch (owner testing 2.27.13) ----
+  // Item field answers NAMES only: the shared entry lookup
+  // also matched codes (a code typed here opened this
+  // dropdown with code matches — the owner read it as the
+  // Code field leaking into the search field). Codes have
+  // their own field + dropdown now.
+  [
+    classicFile,
+    `  const nameMatches = useMemo(
+    () => findClassicEntryItems(allItems, search),
+    [search, allItems],
+  );`,
+    `  // Desktop (owner, Nov 29 2026): the Item field answers NAMES
+  // only — "name search m name sy ay or code wali field m code
+  // ay". The shared entry lookup also matched codes (a code
+  // typed here opened this dropdown with code matches, which
+  // read as the Code field leaking into the search field);
+  // codes have their own field + dropdown now, so this lookup
+  // is name-substring only (same ≥2-char rule, same spelling
+  // normalisation, best 8 in menu order).
+  const nameMatches = useMemo(() => {
+    const q = search.trim();
+    if (q.length < 2) return [];
+    const nq = normalizeNameText(q);
+    return allItems
+      .filter((it) => normalizeNameText(it.name).includes(nq))
+      .slice(0, 8);
+  }, [search, allItems]);`,
+    1,
+  ],
+  // findClassicEntryItems is no longer used by the view.
+  [
+    classicFile,
+    `  findClassicEntryItems,
+`,
+    ``,
+    1,
+  ],
+  // Bill grid: a Code column after Sr# (the same code the Code
+  // field accepts). GRID_COLS is the desktop-ui output.
+  [
+    classicFile,
+    `"grid-cols-[40px_minmax(0,1fr)_112px_96px_104px_104px_124px_32px]";`,
+    `"grid-cols-[40px_56px_minmax(0,1fr)_112px_96px_104px_104px_124px_32px]";`,
+    1,
+  ],
+  [
+    classicFile,
+    `              {["Sr#", "Item", "Price", "Qty", "Grams", "Portion", "Total", ""].map(
+                (h, i) => (
+                  <span
+                    key={i}
+                    className={\`text-[11px] font-semibold uppercase tracking-[0.09em] text-faint \${
+                      i >= 2 && i <= 7 ? "text-right" : ""
+                    }\`}
+                  >`,
+    `              {["Sr#", "Code", "Item", "Price", "Qty", "Grams", "Portion", "Total", ""].map(
+                (h, i) => (
+                  <span
+                    key={i}
+                    className={\`text-[11px] font-semibold uppercase tracking-[0.09em] text-faint \${
+                      i >= 3 ? "text-right" : ""
+                    }\`}
+                  >`,
+    1,
+  ],
+  // The Code cell in each bill row (after Sr#).
+  [
+    classicFile,
+    `      <span className="tnum pt-0.5 text-center text-sm text-muted">
+        {index + 1}
+      </span>`,
+    `      <span className="tnum pt-0.5 text-center text-sm text-muted">
+        {index + 1}
+      </span>
+      <span className="tnum pt-0.5 text-sm text-muted">{codeLabel}</span>`,
+    1,
+  ],
+  // codeLabelOf + the grid count total (quantities as shown).
+  [
+    classicFile,
+    `  const cartCount = cartLines.reduce((n, l) => n + l.qty, 0);`,
+    `  const cartCount = cartLines.reduce((n, l) => n + l.qty, 0);
+  // Desktop (owner, Nov 29 2026): the bill grid's Code column
+  // shows the SAME code the Code field accepts — the item's
+  // own sku, else its menu-position code (itemDisplayCode,
+  // the one derivation the tiles + search share). A line with
+  // no menu item (a deal) shows "—".
+  const codeLabelOf = (l: DesiCartLineView): string => {
+    if (!l.item) return "—";
+    const idx = allItems.findIndex((it) => it.id === l.item?.id);
+    if (idx === -1) return l.item.sku ? \`#\${l.item.sku}\` : "—";
+    return itemDisplayCode(l.item.sku, idx);
+  };
+  // The count line under the grid counts quantities AS SHOWN
+  // in the QTY column (a weight line shows 1 portion).
+  const gridQtyTotal =
+    Math.round(
+      cartLines.reduce((n, l) => n + (l.byWeight ? 1 : l.qty), 0) * 1000,
+    ) / 1000;`,
+    1,
+  ],
+  // Count line under the grid: "Items: N · Qty: M".
+  [
+    classicFile,
+    `              <span className="text-muted">
+                {cartLines.length} line{cartLines.length === 1 ? "" : "s"} ·{" "}
+                {cartCount} item{cartCount === 1 ? "" : "s"}
+              </span>`,
+    `              <span className="tnum text-muted">
+                Items: {cartLines.length} · Qty: {gridQtyTotal}
+              </span>`,
+    1,
+  ],
+  // Change prominent: big + bold green when > 0, subtle at 0.
+  [
+    classicFile,
+    `                  <span className="tnum font-semibold text-(--desi-good-text)">
+                    {formatPaisa(changePaisa)}
+                  </span>`,
+    `                  {/* Desktop (owner, Nov 29 2026): change due is
+                      big + bold green so the cashier cannot miss
+                      it; an exact tender (0) stays subtle. */}
+                  <span
+                    className={\`tnum text-(--desi-good-text) \${
+                      changePaisa > 0
+                        ? "text-lg font-extrabold"
+                        : "font-semibold"
+                    }\`}
+                  >
+                    {formatPaisa(changePaisa)}
+                  </span>`,
+    1,
+  ],
+  // After a successful Pay: focus lands in the Code field.
+  [
+    classicFile,
+    `  const paidCardActive =
+    paidSummary !== null &&
+    cartLines.length === 0 &&
+    savedOrderNumber === null;`,
+    `  const paidCardActive =
+    paidSummary !== null &&
+    cartLines.length === 0 &&
+    savedOrderNumber === null;
+  // Desktop (owner, Nov 29 2026): a successful Pay leaves an
+  // empty bill — focus goes straight to the Code field so the
+  // next bill starts from the keyboard with no click (the Paid
+  // card retires the moment the first line lands, as before).
+  // Only payment success sets paidSummary, so hold / void
+  // never trigger this.
+  useEffect(() => {
+    if (paidCardActive) codeRef.current?.focus();
+  }, [paidCardActive]);`,
     1,
   ],
 ];

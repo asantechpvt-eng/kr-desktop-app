@@ -46,11 +46,11 @@ button[aria-label="Refresh and sync"] {
 .desktop-net-total {
   border: 1.5px solid var(--color-line3);
   border-radius: 5px;
-  padding: 0.35rem 0.5rem;
+  padding: 0.5rem 0.75rem;
   margin-top: 0.25rem;
 }
 .desktop-net-total * {
-  font-size: 1.3rem !important;
+  font-size: 1.6rem !important;
   font-weight: 800 !important;
 }
 `;

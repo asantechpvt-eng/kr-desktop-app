@@ -655,11 +655,12 @@ jobs:
                 $refuseHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "You are not allowed to change the price of this product" -List | Select-Object -First 1
                 if (-not $refuseHit) { throw "price change refusal missing from bundle" }
                 Write-Output "SMOKE PRICE CHANGE OK"
-                # Code preview (owner, Nov 29): typing a code shows
-                # the matched item under the Code field.
-                $codePrevHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-code-preview" -List | Select-Object -First 1
-                if (-not $codePrevHit) { throw "code preview missing from bundle (desktop-code-preview not found)" }
-                Write-Output "SMOKE CODE PREVIEW OK"
+                # Code dropdown (owner, Nov 29): typing a code opens
+                # the Code field's own dropdown (replaced the
+                # one-line code preview).
+                $codePrevHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-code-matches" -List | Select-Object -First 1
+                if (-not $codePrevHit) { throw "code dropdown missing from bundle (desktop-code-matches not found)" }
+                Write-Output "SMOKE CODE DROPDOWN OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'

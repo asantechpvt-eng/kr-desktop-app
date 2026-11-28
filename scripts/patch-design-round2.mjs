@@ -12,6 +12,10 @@
 //  - F9 (KOT) + F6 (Pay) buttons accent-highlighted.
 //  - List view REMOVED: switchers offer Classic + Cards only; a
 //    stored "list" preference falls back to Cards.
+//  - Nov 29 batch (owner testing 2.27.13): Recent strip OPEN
+//    chips get a prominent filled colour (paid chips stay
+//    plain), and an OPEN chip shows its table as a badge when
+//    the order has one.
 // Desktop builds only — the live web POS is never patched.
 //
 // Usage: node scripts/patch-design-round2.mjs <pos-repo-dir>
@@ -44,6 +48,14 @@ ${CSS_MARKER}
   background: var(--desi-accent) !important;
   color: var(--desi-on-accent, #fff) !important;
   border-color: transparent !important;
+}
+.desktop-chip-open {
+  background-color: var(--desi-held-bg);
+  border-color: var(--desi-info-border);
+  color: var(--desi-info-text);
+}
+.desktop-chip-open:hover {
+  background-color: var(--desi-info-hover);
 }
 `;
 
@@ -146,6 +158,37 @@ const EDITS = [
     desiFile,
     `setViewMode(stored === "classic" ? "cards" : stored);`,
     `setViewMode(stored === "classic" || stored === "list" ? "cards" : stored);`,
+    1,
+  ],
+  // Nov 29 batch: OPEN chips get the prominent filled colour
+  // (.desktop-chip-open in the CSS above); PAID chips unchanged.
+  [
+    classicFile,
+    `                      : "border-(--desi-info-border) bg-panel hover:bg-(--desi-info-hover)"`,
+    `                      : "desktop-chip-open"`,
+    1,
+  ],
+  // Nov 29 batch: an OPEN chip shows its table as a badge when
+  // the order has one (place already resolves to the table
+  // name; the badge makes it unmistakable). Held/paid chips
+  // keep the plain place text.
+  [
+    classicFile,
+    `                  #{chip.order.order_number} · {chip.place} ·{" "}
+                  {formatPaisa(chip.order.grand_total_paisa)} ·{" "}
+                  {chip.status === "held" ? "HELD" : "OPEN"}`,
+    `                  #{chip.order.order_number} ·{" "}
+                  {chip.status === "open" &&
+                  chip.order.table_id &&
+                  tableNameById.get(chip.order.table_id) ? (
+                    <span className="rounded bg-(--desi-accent-soft) px-1 font-bold text-(--desi-accent-text)">
+                      {tableNameById.get(chip.order.table_id)}
+                    </span>
+                  ) : (
+                    chip.place
+                  )}{" "}
+                  · {formatPaisa(chip.order.grand_total_paisa)} ·{" "}
+                  {chip.status === "held" ? "HELD" : "OPEN"}`,
     1,
   ],
 ];
