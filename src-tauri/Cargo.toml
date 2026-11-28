@@ -1,6 +1,6 @@
 [package]
 name = "kkr-desktop-pos"
-version = "2.27.11"
+version = "2.27.12"
 description = "KKR Desi Restaurant POS — totally offline Windows desktop app (Tauri v2 shell + Node + Postgres sidecars)"
 authors = ["AsanTech (Pvt) Ltd"]
 edition = "2021"
@@ -15,7 +15,7 @@ edition = "2021"
 tauri-build = { version = "2.2", features = [] }
 
 [dependencies]
-tauri = { version = "2.2", features = [] }
+tauri = { version = "2.2", features = ["tray-icon"] }
 tauri-plugin-shell = "2.0"
 tauri-plugin-updater = "2.0"
 tauri-plugin-single-instance = "2.0"

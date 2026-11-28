@@ -16,6 +16,10 @@
 //      used only if the window is ever opened before the server is up).
 //   3. On exit, stops every sidecar it started (pg_ctl stop for Postgres,
 //      process kill for Node / AsanPrint) so nothing is left running.
+//      Closing the window does NOT exit (owner, Nov 29): it hides to
+//      the system tray and every sidecar keeps running, so tablets
+//      keep working while the PC is on. Only the tray menu's Exit
+//      (or an update install) ends the process.
 //   4. Exposes two commands to the UI:
 //        get_last_synced  — reads %APPDATA%/com.asantech.kkr-desktop/sync-state.json
 //        open_sync_status — opens that file with its default viewer.
@@ -44,7 +48,9 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_shell::ShellExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -190,6 +196,11 @@ struct Sidecars {
 
 struct AppState {
     sidecars: Mutex<Sidecars>,
+    /// System-tray icon (owner, Nov 29): closing the window hides
+    /// to the tray and the sidecars keep running, so tablets keep
+    /// working while the PC is on. Held here so the icon is never
+    /// dropped (dropping a TrayIcon removes it).
+    tray: Mutex<Option<TrayIcon>>,
 }
 
 /// %APPDATA%/com.asantech.kkr-desktop/sidecars.log — set once at setup so log()
@@ -1756,6 +1767,60 @@ async fn check_update_now(app: AppHandle) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// System tray (owner, Nov 29): closing the window must NOT kill the
+// server — tablets keep working while the PC is on. The window hides
+// to the tray; sidecars keep running. Only the tray menu's Exit (or
+// an update install, which exits the process directly) ends the app.
+// ---------------------------------------------------------------------------
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "tray-open", "Open", true, None::<&str>)?;
+    let exit = MenuItem::with_id(app, "tray-exit", "Exit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &exit])?;
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("KKR Desktop POS")
+        .menu(&menu)
+        // Left click opens the window (on_tray_icon_event below);
+        // the menu is for right-click.
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray-open" => show_main_window(app),
+            // Full shutdown: app.exit fires RunEvent::ExitRequested,
+            // whose handler stops every sidecar before the process
+            // ends (same path as before tray mode existed).
+            "tray-exit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let tray = builder.build(app)?;
+    let state: State<AppState> = app.state();
+    if let Ok(mut slot) = state.tray.lock() {
+        *slot = Some(tray);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // App entry
 // ---------------------------------------------------------------------------
 
@@ -1766,20 +1831,37 @@ fn main() {
         // EADDRINUSE and its window shows "refused to connect" — owner's
         // 0.1.8 logs, Nov 26).
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            // Relaunching the exe (or the autostart shortcut) shows
+            // the running app — including from the tray (Nov 29).
+            show_main_window(app);
         }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             sidecars: Mutex::new(Sidecars::default()),
+            tray: Mutex::new(None),
+        })
+        // Tray mode (owner, Nov 29): the window's close button
+        // hides to the tray instead of quitting — sidecars keep
+        // running so tablets keep working while the PC is on.
+        // A real exit (tray menu Exit, update install) never goes
+        // through a window close, so it is unaffected.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
+            // System tray (owner, Nov 29): built first so it is
+            // there even while first-run provisioning runs. A tray
+            // failure must never stop the POS — log and continue.
+            if let Err(e) = build_tray(&handle) {
+                log(&format!("Tray icon failed (continuing without it): {e}"));
+            }
             // Sidecars start on a background thread so the window can still
             // appear if a sidecar is slow; the window stays hidden until
             // the POS server answers (see below).
