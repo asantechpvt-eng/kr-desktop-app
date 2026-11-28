@@ -270,11 +270,21 @@ jobs:
 
       # Desktop-only Walking Customer default (owner, Nov 29):
       # a new bill's customer name reads "Walking Customer".
-      # Runs last.
       - name: Patch POS Walking Customer default for desktop
         id: patch_walking
         run: |
           node scripts/patch-walking-customer.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-walking.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only waiter same-order guard (owner, Nov 29): a
+      # re-punched identical order on the same table within 10
+      # minutes asks the waiter first ("Ye same order aap pehle
+      # bhej chuke hain" — Dobara bhejein / Cancel karein).
+      # Runs last.
+      - name: Patch POS waiter same-order guard for desktop
+        id: patch_sameorder
+        run: |
+          node scripts/patch-waiter-same-order.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-sameorder.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -683,6 +693,11 @@ jobs:
                 $walkingHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Walking Customer" -List | Select-Object -First 1
                 if (-not $walkingHit) { throw "walking customer patch missing from bundle (Walking Customer not found)" }
                 Write-Output "SMOKE WALKING CUSTOMER OK"
+                # Waiter same-order guard (owner, Nov 29): the
+                # re-punch popup copy must be in the client bundle.
+                $sameOrderHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "same order aap pehle bhej chuke hain" -List | Select-Object -First 1
+                if (-not $sameOrderHit) { throw "waiter same-order guard missing from bundle (same order aap pehle bhej chuke hain not found)" }
+                Write-Output "SMOKE SAME ORDER GUARD OK"
                 # Allow Price Change (owner, Nov 29): the flag +
                 # the grid refusal message must be in the bundle.
                 $priceHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "allow_price_change" -List | Select-Object -First 1
@@ -817,7 +832,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} patch_sameorder=${{ steps.patch_sameorder.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
