@@ -618,6 +618,34 @@ jobs:
             installer/latest.json
           if-no-files-found: ignore
 
+      # Publish the signed update to the VPS (owner, Nov 28): the
+      # app's Update button reads
+      # https://asanaipos.com/desktop-updates/latest.json — served
+      # by the existing asanaipos-website nginx from
+      # /opt/asanaipos-website/html/desktop-updates/ (canonical
+      # copy in /opt/desktop-updates/). Runs only when signing
+      # actually happened (latest.json exists) and the deploy key
+      # secret is set; otherwise skips quietly like the sign step.
+      - name: Publish update to VPS
+        id: publish_update
+        shell: pwsh
+        env:
+          VPS_UPDATE_SSH_KEY: ${{ secrets.VPS_UPDATE_SSH_KEY }}
+        run: |
+          if (-not $env:VPS_UPDATE_SSH_KEY) { Write-Host "VPS_UPDATE_SSH_KEY secret not set — skipping publish"; exit 0 }
+          if (-not (Test-Path "installer/latest.json")) { Write-Host "no signed latest.json (signing skipped) — skipping publish"; exit 0 }
+          $keyFile = "$env:RUNNER_TEMP\update-key"
+          Set-Content -Path $keyFile -Value $env:VPS_UPDATE_SSH_KEY -NoNewline
+          icacls $keyFile /inheritance:r /grant:r "$env:USERNAME`:R" | Out-Null
+          $exe = "installer/kkr-desktop-pos-setup-2.27.9.exe"
+          scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/desktop-updates/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ssh -i $keyFile -o StrictHostKeyChecking=accept-new root@173.249.1.222 "chmod -R a+rX /opt/desktop-updates /opt/asanaipos-website/html/desktop-updates"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "update published to https://asanaipos.com/desktop-updates/"
+
       # Self-report: push status + per-step outcomes (+ log tails on
       # failure) to the `build-status` branch. Never fails the job.
       # (Bash + the same proven pattern as the Android workflow — the old
@@ -635,7 +663,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
