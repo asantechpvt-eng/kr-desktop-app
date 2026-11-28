@@ -96,8 +96,9 @@ jobs:
         env:
           VPS_UPDATE_SSH_KEY: ${{ secrets.VPS_UPDATE_SSH_KEY }}
         run: |
-          if [ -z "$VPS_UPDATE_SSH_KEY" ]; then echo "VPS_UPDATE_SSH_KEY secret not set — skipping publish"; exit 0; fi
+          set -e
           if [ -z "$KEYSTORE_FILE" ]; then echo "debug build (no keystore) — only signed releases publish, skipping"; exit 0; fi
+          if [ -z "$VPS_UPDATE_SSH_KEY" ]; then echo "ERROR: signed build but VPS_UPDATE_SSH_KEY secret not set — cannot publish"; exit 1; fi
           cat > "$RUNNER_TEMP/tablet-latest.json" <<'JSON'
           {"version":"0.1.4","versionCode":5,"url":"https://asanaipos.com/desktop-updates/kkr-tablet-pos-0.1.4.apk","notes":"KKR Tablet POS update"}
           JSON
@@ -107,6 +108,9 @@ jobs:
           scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/desktop-updates/
           scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
           ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "chmod -R a+rX /opt/desktop-updates /opt/asanaipos-website/html/desktop-updates"
+          # Verify the files actually landed (Nov 28 lesson: scp failures
+          # were silent without set -e and the step still said success).
+          ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "test -s /opt/asanaipos-website/html/desktop-updates/kkr-tablet-pos-0.1.4.apk && test -s /opt/asanaipos-website/html/desktop-updates/tablet-latest.json && cat /opt/asanaipos-website/html/desktop-updates/tablet-latest.json"
           echo "tablet update published to https://asanaipos.com/desktop-updates/"
 
       # Self-report: push status + per-step outcomes (+ log tail on
