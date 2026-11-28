@@ -971,6 +971,28 @@ fn shutdown_sidecars(app: &AppHandle) {
     stop_postgres(app, &state);
 }
 
+/// shutdown_sidecars with a hard time bound, for the update path:
+/// the installer must not wait forever on a wedged pg_ctl. On
+/// timeout we proceed anyway — the NSIS installer kills any process
+/// still running from the install dir before copying files, so no
+/// file can stay locked (owner, Nov 28: the 2.27.9 update died with
+/// "Error opening file for writing: node.exe" because the installer
+/// raced a still-running node sidecar).
+fn shutdown_sidecars_bounded(app: &AppHandle, timeout: Duration) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        shutdown_sidecars(&handle);
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(timeout) {
+        Ok(()) => log("Sidecars stopped — proceeding with update install"),
+        Err(_) => {
+            log("Sidecar shutdown timed out — proceeding (installer kills leftovers)")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Commands (called from the POS UI)
 // ---------------------------------------------------------------------------
@@ -1639,15 +1661,23 @@ async fn check_update_available(app: AppHandle) -> String {
     }
 }
 
-/// Manual "Update" button (POS sidebar footer, owner/manager only):
+/// Manual "Update" button (POS sidebar footer, every role):
 /// check the update feed now. Returns "latest" or "error:<msg>".
 /// If a newer signed version exists it is downloaded + installed
 /// and the app restarts into it (this command never returns in
-/// that case). Emits "update-status" events so the UI can show
-/// progress: "checking", "found:<version>", "latest", "error:<msg>".
-/// Sidecars are stopped cleanly before the installer takes over —
-/// unlike the startup check (which runs before sidecars start), a
-/// manual update happens mid-session and must not orphan Postgres.
+/// that case). Emits events so the UI can show progress:
+/// "update-status" ("checking", "found:<version>", "latest",
+/// "error:<msg>"), "update-progress" ({downloaded, total} bytes),
+/// "update-downloaded" (download done, install starting) and
+/// "update-error" (message). The download runs while the till
+/// keeps working (owner, Nov 28: show the percentage under the
+/// button, do not close the app during download); sidecars stop
+/// only in on_before_exit — after the download, BEFORE the
+/// installer launches — so no sidecar file is locked when the
+/// installer copies (the Nov 28 "Error opening file for writing:
+/// node.exe" failure was the installer racing a live node
+/// sidecar). The NSIS installer also kills anything still running
+/// from the install dir as a second guarantee.
 #[tauri::command]
 async fn check_update_now(app: AppHandle) -> String {
     use tauri::Emitter;
@@ -1657,23 +1687,57 @@ async fn check_update_now(app: AppHandle) -> String {
         Err(e) => {
             let msg = format!("error:{e}");
             let _ = app.emit("update-status", &msg);
+            let _ = app.emit("update-error", &msg);
             return msg;
         }
     };
     match updater.check().await {
         Ok(Some(update)) => {
             let version = update.version.clone();
-            log(&format!("Manual update check: {version} available — installing"));
+            log(&format!("Manual update check: {version} available — downloading"));
             let _ = app.emit("update-status", &format!("found:{version}"));
-            match update.download_and_install(|_, _| {}, || {}).await {
+            let app_dl = app.clone();
+            let app_exit = app.clone();
+            let mut downloaded: u64 = 0;
+            let mut last_emit: u64 = 0;
+            match update
+                .download_and_install(
+                    |chunk, total| {
+                        downloaded += chunk as u64;
+                        // Throttle: at most one event per 512 KB,
+                        // plus the final chunk.
+                        let done = total.map(|t| downloaded >= t).unwrap_or(false);
+                        if done || downloaded - last_emit >= 512 * 1024 {
+                            last_emit = downloaded;
+                            let _ = app_dl.emit(
+                                "update-progress",
+                                serde_json::json!({"downloaded": downloaded, "total": total}),
+                            );
+                        }
+                    },
+                    || {
+                        // Download finished: tell the UI, then stop
+                        // sidecars (bounded wait) BEFORE the plugin
+                        // launches the installer.
+                        let _ = app_exit.emit("update-downloaded", ());
+                        log("Update downloaded — stopping sidecars before install");
+                        shutdown_sidecars_bounded(&app_exit, Duration::from_secs(15));
+                    },
+                )
+                .await
+            {
                 Ok(()) => {
-                    log("Manual update installed — stopping sidecars, exiting for the installer");
-                    shutdown_sidecars(&app);
+                    // On Windows the updater exits this process itself
+                    // after launching the installer; exit(0) covers
+                    // the case where it returns with us still alive.
+                    // Sidecars are already stopped (on_before_exit).
+                    log("Manual update installed — exiting for the installer");
                     std::process::exit(0);
                 }
                 Err(e) => {
                     let msg = format!("error:{e}");
                     let _ = app.emit("update-status", &msg);
+                    let _ = app.emit("update-error", &msg);
                     msg
                 }
             }
@@ -1685,6 +1749,7 @@ async fn check_update_now(app: AppHandle) -> String {
         Err(e) => {
             let msg = format!("error:{e}");
             let _ = app.emit("update-status", &msg);
+            let _ = app.emit("update-error", &msg);
             msg
         }
     }

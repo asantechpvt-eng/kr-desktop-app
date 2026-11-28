@@ -12,9 +12,15 @@
 // right after the Log out button in the sidebar footer. It asks the
 // Tauri shell for the app version (get_app_version) and wires the
 // Update button to the shell's auto-update (check_update_now:
-// check -> download -> install -> restart, with status text). The
-// button is owner/manager only so a cashier cannot restart the till
-// mid-service; the version line shows for everyone.
+// check -> download -> install -> restart, with status text). Owner,
+// Nov 28 (after the 2.27.9 update died on a locked node.exe): the
+// download percentage shows under the button and the till keeps
+// running during the download — the shell emits "update-progress"
+// ({downloaded, total}), "update-downloaded" and "update-error"
+// events, and stops the sidecars only after the download, before
+// the installer launches. The button is owner/manager only so a
+// cashier cannot restart the till mid-service; the version line
+// shows for everyone.
 //
 // Inert outside the desktop app: window.__TAURI__ exists only inside
 // the Tauri shell, so in a normal browser (live web POS) the
@@ -45,6 +51,7 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
   const [license, setLicense] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [downloading, setDownloading] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [machineCode, setMachineCode] = useState("");
@@ -102,21 +109,48 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
         }
       })
       .catch(() => {});
-    let unlisten: (() => void) | undefined;
-    t.event
-      ?.listen("update-status", (e: { payload?: unknown }) => {
-        const s = String(e?.payload ?? "");
-        if (s.startsWith("found:"))
-          setStatus("Update " + s.slice(6) + " found — installing…");
-      })
-      .then((f: () => void) => {
-        unlisten = f;
-      })
-      .catch(() => {});
+    const unlisteners: Array<() => void> = [];
+    const listen = (name: string, cb: (e: { payload?: any }) => void) => {
+      t.event
+        ?.listen(name, cb)
+        .then((f: () => void) => {
+          unlisteners.push(f);
+        })
+        .catch(() => {});
+    };
+    listen("update-status", (e) => {
+      const s = String(e?.payload ?? "");
+      if (s.startsWith("found:"))
+        setStatus("Update " + s.slice(6) + " found — downloading…");
+    });
+    // Download progress (owner, Nov 28): show the percentage under
+    // the Update button while the update downloads — the till keeps
+    // running during the download; only the install step closes
+    // the app (the installer relaunches it).
+    listen("update-progress", (e) => {
+      const d = Number(e?.payload?.downloaded ?? 0);
+      const total = e?.payload?.total ?? null;
+      setDownloading(true);
+      if (total && Number(total) > 0)
+        setStatus(
+          "Downloading… " +
+            Math.min(100, Math.floor((d / Number(total)) * 100)) +
+            "%",
+        );
+      else setStatus("Downloading… " + (d / 1048576).toFixed(1) + " MB");
+    });
+    listen("update-downloaded", () => {
+      setDownloading(false);
+      setStatus("Installing… app dobara khulegi.");
+    });
+    listen("update-error", () => {
+      setDownloading(false);
+      setStatus("Could not check for updates. Please try again.");
+    });
     return () => {
       alive = false;
       clearInterval(availTimer);
-      unlisten?.();
+      unlisteners.forEach((f) => f());
     };
   }, []);
   if (!version) return null;
@@ -161,6 +195,7 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       setStatus("Could not check for updates. Please try again.");
     } finally {
       setBusy(false);
+      setDownloading(false);
     }
   };
   return (
@@ -181,9 +216,11 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
             )}
           </span>
           <span className="shell-navlabel">
-            {updateAvailable
-              ? "Update available (" + updateAvailable + ")"
-              : "Update"}
+            {downloading
+              ? "Downloading…"
+              : updateAvailable
+                ? "Update available (" + updateAvailable + ")"
+                : "Update"}
           </span>
         </button>
       )}

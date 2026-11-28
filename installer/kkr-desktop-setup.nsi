@@ -33,7 +33,7 @@
 !define APP_NAME "KKR Desktop POS"
 !define APP_EXE "kkr-desktop-pos.exe"
 !define COMPANY "AsanTech (Pvt) Ltd"
-!define VERSION "2.27.9"
+!define VERSION "2.27.10"
 !define INSTALL_DIR "$LOCALAPPDATA\KKR Desktop POS"
 !define APP_DIR ".\package"   ; packaging step assembles the files here
 
@@ -56,7 +56,16 @@ Section "Install" SecInstall
   ; Close a running instance first so files can be overwritten (the
   ; auto-updater runs this installer silently while the app is open).
   ExecWait 'taskkill /F /IM "${APP_EXE}"'
-  Sleep 500
+  ; Kill EVERY process still running from the install dir (node /
+  ; realtime / postgres sidecars). Killing only the shell exe above
+  ; orphaned the node sidecars, which kept resources\node\node.exe
+  ; locked and killed the 2.27.9 update with "Error opening file
+  ; for writing" (owner, Nov 28) — leaving a mixed install. $$_ is
+  ; a literal $_ for PowerShell; $INSTDIR is expanded by NSIS.
+  ; Only processes under $INSTDIR are touched — never other apps.
+  nsExec::ExecToLog `powershell -NoProfile -Command "Get-Process | ForEach-Object { try { if ($$_.Path -like '$INSTDIR*') { $$_ } } catch {} } | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  Pop $0
+  Sleep 2000
   SetOutPath "$INSTDIR"
   ; Main binary + sidecar resources (assembled by the packaging step).
   File "${APP_DIR}\${APP_EXE}"

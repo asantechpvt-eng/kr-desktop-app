@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.9.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.10.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -575,8 +575,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.9
-          path: installer/kkr-desktop-pos-setup-2.27.9.exe
+          name: kkr-desktop-pos-setup-2.27.10
+          path: installer/kkr-desktop-pos-setup-2.27.10.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -597,18 +597,18 @@ jobs:
           # values; the key is a single line so Trim is safe.
           $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim() }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.9.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.10.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.9"
+            version = "2.27.10"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.9.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.10.exe"
               }
             }
           }
@@ -618,9 +618,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.9
+          name: kkr-desktop-update-2.27.10
           path: |
-            installer/kkr-desktop-pos-setup-2.27.9.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.10.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -643,7 +643,7 @@ jobs:
           $keyFile = "$env:RUNNER_TEMP\update-key"
           Set-Content -Path $keyFile -Value $env:VPS_UPDATE_SSH_KEY -NoNewline
           icacls $keyFile /inheritance:r /grant:r "$env:USERNAME`:R" | Out-Null
-          $exe = "installer/kkr-desktop-pos-setup-2.27.9.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.10.exe"
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/desktop-updates/
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
