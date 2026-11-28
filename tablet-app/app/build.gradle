@@ -12,7 +12,7 @@ android {
         minSdk 24
         targetSdk 35
         // Same version number as the desktop app (owner, Nov 29
-        // 2026): versionCode = major*10000 + minor*100 + patch,
+        // 2026): the code is major*10000 + minor*100 + patch,
         // so it stays monotonic and aligned with desktop forever.
         // Bump BOTH together with the desktop version strings.
         versionCode 22713

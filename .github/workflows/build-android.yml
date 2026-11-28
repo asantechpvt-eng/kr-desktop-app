@@ -105,8 +105,8 @@ jobs:
           # The JSON + APK filename are derived from it, so they can
           # never disagree with the APK itself. On a tablet-v* tag
           # the tag must match gradle, or the publish fails loudly.
-          VERSION="$(grep -o 'versionName "[^"]*"' tablet-app/app/build.gradle | head -1 | sed 's/versionName "//; s/"$//')"
-          VERSION_CODE="$(grep -o 'versionCode [0-9]*' tablet-app/app/build.gradle | head -1 | awk '{print $2}')"
+          VERSION="$(grep -oE 'versionName[[:space:]]+"[^"]+"' tablet-app/app/build.gradle | head -1 | sed -E 's/versionName[[:space:]]+"//; s/"$//')"
+          VERSION_CODE="$(grep -oE 'versionCode[[:space:]]+[0-9]+' tablet-app/app/build.gradle | head -1 | awk '{print $2}')"
           if [ -z "$VERSION" ] || [ -z "$VERSION_CODE" ]; then echo "ERROR: could not read version from tablet-app/app/build.gradle"; exit 1; fi
           case "${{ github.ref }}" in
             refs/tags/tablet-v*)
