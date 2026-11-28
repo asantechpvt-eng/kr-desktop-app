@@ -163,6 +163,7 @@ echo [5/8] Building the POS server - this can take a few minutes ...
 pushd pos-repo\apps\app
 call npm ci
 if errorlevel 1 goto :fail
+for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMddHHmmss"') do set "NEXT_PUBLIC_BUILD_ID=pc-%%i"
 call npm run build
 if errorlevel 1 goto :fail
 popd

@@ -245,6 +245,15 @@ jobs:
         id: pos_build
         working-directory: pos-repo/apps/app
         shell: pwsh
+        env:
+          # Unique service-worker build id per desktop build (Nov 29 2026):
+          # the POS stamp falls back to the POS git short sha, which is the
+          # SAME pinned commit for every desktop version — sw.js bytes never
+          # changed, so the webview kept serving the old cached bundle after
+          # an update (owner: "2.27.11 kia, Classic wesy ka wesa"). A unique
+          # id per run changes sw.js bytes -> new worker installs -> old
+          # page caches are deleted -> the new bundle is served.
+          NEXT_PUBLIC_BUILD_ID: desktop-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           $log = "$env:RUNNER_TEMP\pos-build.log"
           npm ci 2>&1 | Tee-Object -FilePath $log
