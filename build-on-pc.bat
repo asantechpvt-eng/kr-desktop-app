@@ -108,8 +108,17 @@ rem ---------- 4. desktop-only POS patches (same as the GitHub build) --------
 rem (a) realtime URL: LAN-IP hosts (tablets) must connect to the till on
 rem     :4000, not to their own localhost - without this every tablet
 rem     spins on "Reconnecting" forever.
-rem (b) version + Update button in the POS sidebar footer (owner, Nov 27).
-rem Both scripts fail loudly (exit 1) if upstream changed - the build
+rem (b) version + Update button + license days in the sidebar footer.
+rem (c) license: Activate-key gate + Settings License card.
+rem (d) QR pairing card in Settings (tablet scan-to-connect).
+rem (e) 5px border radius on every button and field.
+rem (f) desktop UI: Classic fields, Net Total border, Log out smaller,
+rem     Refresh hidden, full-screen Classic wrapper.
+rem (g) Classic side column drag-resize with the mouse.
+rem (h) tablet no-signal popup ("Tab Connect Nahi Hai", no queue).
+rem (i) demand no-queue: demands send only while connected.
+rem (j) design round 2: zebra lines, F6/F9 highlight, List view removed.
+rem Every script fails loudly (exit 1) if upstream changed - the build
 rem stops here instead of shipping a broken app. They are idempotent:
 rem re-running this file is safe.
 set "STEP=Step 4 - Applying desktop patches to the POS code"
@@ -117,6 +126,22 @@ echo [4/8] Applying desktop patches to the POS code ...
 node scripts\patch-realtime-url.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-version-update.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-license.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-qr-pairing.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-border-radius.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-desktop-ui.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-classic-resize.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-tablet-popup.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-demand-noqueue.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-design-round2.mjs pos-repo
 if errorlevel 1 goto :fail
 echo.
 
