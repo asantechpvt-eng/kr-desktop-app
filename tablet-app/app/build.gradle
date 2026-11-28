@@ -11,8 +11,12 @@ android {
         applicationId "com.asantech.kkr.tablet"
         minSdk 24
         targetSdk 35
-        versionCode 5
-        versionName "0.1.4"
+        // Same version number as the desktop app (owner, Nov 29
+        // 2026): versionCode = major*10000 + minor*100 + patch,
+        // so it stays monotonic and aligned with desktop forever.
+        // Bump BOTH together with the desktop version strings.
+        versionCode 22713
+        versionName "2.27.13"
     }
 
     // Release signing (owner, Nov 28): driven entirely by env vars

@@ -1,8 +1,20 @@
 // Desktop-only Classic entry row + shortcuts (owner, Nov 29 2026):
 //  - Candela-style entry row: [Code] [Item search] [Qty] [Price].
-//    Code + Enter adds by exact item code; name + Enter adds as
-//    before; after an add, Qty/Price bind to the JUST-ADDED line
-//    and edit it (the CashCarry flow). Focus returns to Code.
+//    Code + Enter adds by exact item code (the item's own sku
+//    always wins over the position fallback — 19 KKR codes
+//    collide); name + Enter adds as before; after an add, Qty
+//    binds to the JUST-ADDED line and edits its quantity (the
+//    CashCarry flow). Price is a READ-ONLY readout of the
+//    just-added line's rate — it sets nothing (Candela has no
+//    price field in the entry area at all). A rate changes ONLY
+//    in the bill grid's Rate cell, and only for items whose
+//    Allow Price Change flag is ON (patch-allow-price-change +
+//    db-init/902). Focus returns to Code after every add.
+//  - The "/" key cycles focus Code → Item search → Round off →
+//    Tendered → Code.
+//  - Professional bordering: full-strength line variables on
+//    every field/panel (light-theme readable), BILL + PAYMENT
+//    as defined rail panels, edge-to-edge layout kept.
 //  - A shortcut key for EVERY Classic action: F1 = Shortcuts
 //    list, F2 = New Order, Alt+letter for the rest, +/-/Delete
 //    on the selected line. Till-wide keys (F9 KOT, F6 Pay, F4
@@ -34,7 +46,7 @@ const EDITS = [
     classicFile,
     `import { formatPaisa, rupeesToPaisa } from "@/lib/money";`,
     `import { formatPaisa, paisaToRupeesInput, rupeesToPaisa } from "@/lib/money";
-import { codeMatchTier } from "@/lib/item-search";
+import { codeMatchTier, normalizeCodeDigits } from "@/lib/item-search";
 import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     1,
   ],
@@ -80,14 +92,17 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // Desktop (owner, Nov 29 2026): Candela-style entry row — a
   // small Code field first (type the item code, Enter adds it),
   // then the name search, then Qty + Price at the end. After an
-  // add, Qty/Price bind to the JUST-ADDED line (the CashCarry
-  // flow): editing them edits that line. Typing a new code or
-  // name unbinds them back to "next add" defaults.
+  // add, Qty binds to the JUST-ADDED line (the CashCarry flow):
+  // editing it edits that line's quantity. Price is a READ-ONLY
+  // readout of the just-added line's rate — it sets nothing
+  // (Candela has no price-setting field in the entry area; a
+  // rate changes only in the bill grid's Rate cell, and only
+  // for items whose Allow Price Change flag is ON). Typing a
+  // new code or name unbinds Qty back to "next add" defaults.
   const codeRef: RefObject<HTMLInputElement | null> = useRef(null);
   const [codeQuery, setCodeQuery] = useState("");
   const [lastAddedItemId, setLastAddedItemId] = useState<string | null>(null);
   const [entryQtyText, setEntryQtyText] = useState("1");
-  const [entryPriceText, setEntryPriceText] = useState("");
   const justAddedLine =
     lastAddedItemId === null
       ? undefined
@@ -96,7 +111,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     justAddedLine !== undefined && codeQuery === "" && search === "";`,
     1,
   ],
-  // ---- Price preview for the highlighted match (unbound Price box).
+  // ---- Code resolver (sku wins) + live code preview.
   [
     classicFile,
     `  useEffect(() => {
@@ -105,13 +120,42 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     `  useEffect(() => {
     setHighlight(0);
   }, [search]);
-  const entryPreviewOption = entryOptions[highlight] ?? null;
-  const entryPreviewPricePaisa =
-    entryPreviewOption === null
-      ? null
-      : entryPreviewOption.kind === "deal"
-        ? entryPreviewOption.deal.price_paisa
-        : entryPreviewOption.item.price_paisa;`,
+  // Desktop (owner, Nov 29 2026): resolve a typed code against
+  // the full menu. The item's OWN code (sku) always wins over
+  // the position fallback: 19 KKR codes collide (e.g. "51" is
+  // both Malai Boti's sku and the 51st item's position code,
+  // "10" is both Chicken Corn Soup's sku and the 10th item's
+  // position code) — a cashier typing a code means the item
+  // that CARRIES it. Only when no sku matches does the
+  // position code (the #NNN the tiles show for sku-less items)
+  // answer. -1 = no item carries this code.
+  const resolveCodeIndex = (items: ItemRow[], q: string): number => {
+    const qBody = q.trim().toLowerCase().replace(/^#+/, "");
+    const qDigits = normalizeCodeDigits(q);
+    const bySku = items.findIndex((item) => {
+      if (!item.sku) return false;
+      const body = item.sku.trim().toLowerCase();
+      const bodyDigits = normalizeCodeDigits(body);
+      return (
+        (qDigits !== null && bodyDigits !== null && qDigits === bodyDigits) ||
+        body === qBody
+      );
+    });
+    if (bySku !== -1) return bySku;
+    return items.findIndex((item, i) => codeMatchTier(item, i, q) === 0);
+  };
+  // The item a typed code resolves to — shown under the Code
+  // field as the cashier types, so a valid code visibly SHOWS
+  // its item before Enter (owner, Nov 29 2026: "item ni show
+  // ho rhy code sy").
+  const codeMatch = useMemo(() => {
+    const q = codeQuery.trim();
+    if (!q) return null;
+    const idx = resolveCodeIndex(allItems, q);
+    return idx === -1 ? null : allItems[idx];
+    // resolveCodeIndex is a stable pure helper over its args.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codeQuery, allItems]);`,
     1,
   ],
   // ---- clearEntry also clears the Code field; focus to Code.
@@ -193,17 +237,15 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     }
   };`,
     `  // Desktop (owner, Nov 29 2026): the Code field adds by exact
-  // item code only — the same code the tiles show (#024 / sku),
-  // resolved against the full menu with its position, exactly
-  // like the search's code tier. An unknown code answers with
-  // the entry error line, never a crash.
+  // item code only — resolved by resolveCodeIndex (the item's
+  // own sku first, the position code only as a fallback). An
+  // unknown code answers with the entry error line, never a
+  // crash and never a silent no-op.
   const submitCode = () => {
     const q = codeQuery.trim();
     if (!q) return;
     setEntryError(null);
-    const idx = allItems.findIndex(
-      (item, i) => codeMatchTier(item, i, q) === 0,
-    );
+    const idx = resolveCodeIndex(allItems, q);
     if (idx === -1) {
       setEntryError(\`No item with code "\${q}" — check the code and try again.\`);
       return;
@@ -226,12 +268,15 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       if (codeQuery.trim()) clearEntry();
     }
   };
-  // Desktop (owner, Nov 29 2026): Qty/Price commit for the
-  // just-added line — the same commit rules as the grid's QTY
-  // cell (0 removes the line; partial-qty items take any
-  // positive number; everything else whole pieces). A weight
-  // line's qty is its grams — the entry Qty box shows 1 and
-  // stays out of the way (grams are set in the grid).
+  // Desktop (owner, Nov 29 2026): Qty commit for the just-added
+  // line — the same commit rules as the grid's QTY cell (0
+  // removes the line; partial-qty items take any positive
+  // number; everything else whole pieces). A weight line's qty
+  // is its grams — the entry Qty box shows 1 and stays out of
+  // the way (grams are set in the grid). Price has NO commit
+  // and no state: it is a read-only readout of the just-added
+  // line's rate (Candela rule — a rate changes only in the
+  // grid's Rate cell).
   const commitEntryQty = () => {
     if (!entryBound || !justAddedLine) return;
     if (justAddedLine.byWeight) return;
@@ -242,25 +287,12 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       onSetQty(justAddedLine.key, n);
     else onSetQty(justAddedLine.key, Math.max(1, Math.round(n)));
   };
-  const commitEntryPrice = () => {
-    if (!entryBound || !justAddedLine || !onSetLinePrice) return;
-    if (justAddedLine.byWeight) return;
-    const paisa = rupeesToPaisa(entryPriceText);
-    if (paisa === null || paisa <= 0) return;
-    onSetLinePrice(justAddedLine.key, paisa);
-  };
-  // Keep the bound Qty/Price boxes showing the line's live
-  // values (an edit in the grid shows here too).
+  // Keep the bound Qty box showing the line's live quantity
+  // (an edit in the grid shows here too).
   useEffect(() => {
     if (!entryBound || !justAddedLine) return;
     setEntryQtyText(justAddedLine.byWeight ? "1" : String(justAddedLine.qty));
-    setEntryPriceText(paisaToRupeesInput(justAddedLine.unitPricePaisa));
-  }, [
-    entryBound,
-    justAddedLine?.key,
-    justAddedLine?.qty,
-    justAddedLine?.unitPricePaisa,
-  ]);
+  }, [entryBound, justAddedLine?.key, justAddedLine?.qty]);
   const onQtyKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -273,16 +305,6 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       } else {
         submitEntry();
       }
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      clearEntry();
-    }
-  };
-  const onPriceKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      commitEntryPrice();
-      codeRef.current?.focus();
     } else if (e.key === "Escape") {
       e.preventDefault();
       clearEntry();
@@ -345,8 +367,11 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         </form>`,
     `        {/* Desktop (owner, Nov 29 2026): Candela-style entry row —
             Code | Item search | Qty | Price. Code + Enter adds by
-            item code; name + Enter adds as before; after an add,
-            Qty/Price edit the just-added line (CashCarry flow). */}
+            item code (the matched item shows under the Code field
+            as it is typed); name + Enter adds as before; after an
+            add, Qty edits the just-added line (CashCarry flow)
+            while Price is a read-only readout of that line's
+            rate — it sets nothing. */}
         <form
           className="grid items-end gap-3 lg:grid-cols-[110px_minmax(0,1fr)_110px_130px]"
           onSubmit={(e) => {
@@ -377,6 +402,11 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
               onKeyDown={onCodeKeyDown}
               aria-label="Item code — type the code, Enter adds the item"
             />
+            {codeMatch && (
+              <p className="desktop-code-preview mt-1 break-words text-xs font-semibold text-ink">
+                {codeMatch.name} — {formatPaisa(codeMatch.price_paisa)}
+              </p>
+            )}
           </div>
           <div>
             <label
@@ -446,17 +476,14 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
               type="text"
               inputMode="decimal"
               value={
-                entryBound
-                  ? entryPriceText
-                  : entryPreviewPricePaisa !== null
-                    ? paisaToRupeesInput(entryPreviewPricePaisa)
-                    : ""
+                entryBound && justAddedLine
+                  ? paisaToRupeesInput(justAddedLine.unitPricePaisa)
+                  : ""
               }
-              onChange={(e) => setEntryPriceText(e.target.value)}
-              onBlur={() => commitEntryPrice()}
-              onKeyDown={onPriceKeyDown}
-              disabled={!entryBound || (justAddedLine?.byWeight ?? false)}
-              aria-label="Price of the last added line — edit to change it"
+              placeholder="Price"
+              readOnly
+              disabled
+              aria-label="Price — the last added line's rate (change it in the bill grid)"
             />
           </div>
         </form>`,
@@ -525,14 +552,16 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-panel py-0 pl-20 pr-3 shadow-md"`,
-    `className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-line py-1.5 pl-20 pr-3"`,
+    `className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-line3 bg-panel py-1.5 pl-20 pr-3"`,
     1,
   ],
-  // Bill grid: flat border, no rounded card / shadow / bg bar.
+  // Bill grid: defined panel — full-strength border + panel
+  // background (professional structure, owner Nov 29 2026);
+  // no floating rounded card / shadow.
   [
     classicFile,
     `className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-md"`,
-    `className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border border-line"`,
+    `className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border border-line3 bg-panel"`,
     1,
   ],
   // View switcher: no pill container behind the two buttons.
@@ -615,7 +644,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `"h-7 w-full rounded-xl border border-line bg-inset px-3 text-sm text-ink placeholder:text-faint outline-none transition field-focus focus:ring-2"`,
-    `"h-10 w-full rounded-xl border border-line bg-inset px-3 text-base text-ink placeholder:text-faint outline-none transition field-focus focus:ring-2"`,
+    `"h-10 w-full rounded-xl border border-line3 bg-panel px-3 text-base text-ink placeholder:text-faint outline-none transition field-focus focus:ring-2"`,
     1,
   ],
   [
@@ -649,14 +678,49 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // keys, and Alt keys never fire while typing in a field.
   const classicKeysRef = useRef({
     overlaysOpen: false,
+    dropdownOpen: false,
     mappedKeys: [] as string[],
+    cycleFocus: () => {},
     run: (_id: string) => {},
   });
   useEffect(() => {
     classicKeysRef.current = {
       overlaysOpen:
         anyPanelOpen || cashierFeature !== null || exitArmed || newOrderArmed,
+      dropdownOpen: entryOptions.length > 0,
       mappedKeys: Object.values(shortcuts),
+      // Desktop (owner, Nov 29 2026): "/" cycles focus Code →
+      // Item search → Round off → Tendered → Code. Round off is
+      // the rail's manual box when it is enabled, else its
+      // toggle. Fields that are not on screen (Tendered hides
+      // for non-cash tenders) are skipped; when focus is in none
+      // of them, the first press lands on Code.
+      cycleFocus: () => {
+        const roundEl = document.getElementById(
+          "classic-round-to",
+        ) as HTMLInputElement | null;
+        const order = [
+          "classic-entry-code",
+          "classic-entry-name",
+          roundEl && !roundEl.disabled
+            ? "classic-round-to"
+            : "classic-round-off-toggle",
+          "classic-tendered",
+        ];
+        const targets = order
+          .map((id) => document.getElementById(id))
+          .filter(
+            (el): el is HTMLElement =>
+              el !== null &&
+              !(el as HTMLInputElement | HTMLButtonElement).disabled,
+          );
+        if (targets.length === 0) return;
+        const curId = (document.activeElement as HTMLElement | null)?.id;
+        const idx = targets.findIndex((el) => el.id === curId);
+        const next = idx === -1 ? targets[0] : targets[(idx + 1) % targets.length];
+        next.focus();
+        if (next instanceof HTMLInputElement) next.select();
+      },
       run: (id: string) => {
         switch (id) {
           case "help":
@@ -833,6 +897,15 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
           target.tagName === "SELECT" ||
           target.tagName === "TEXTAREA" ||
           target.isContentEditable === true);
+      // "/" cycles focus (Code → Search → Round off → Tendered)
+      // from anywhere on the counter — but never while the
+      // search dropdown owns the keys, and it never types "/".
+      if (!e.altKey && e.key === "/") {
+        if (st.dropdownOpen) return;
+        e.preventDefault();
+        st.cycleFocus();
+        return;
+      }
       let id: string | null = null;
       if (!e.altKey && (e.key === "F1" || e.key === "F2")) {
         // Function keys work from fields too (the till-wide rule).
@@ -1145,7 +1218,8 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `            aria-label="Round off the bill total to the nearest rupee"`,
-    `            aria-label="Round off the bill total to the nearest rupee"
+    `            id="classic-round-off-toggle"
+            aria-label="Round off the bill total to the nearest rupee"
             title="Round off (Alt+O)"`,
     1,
   ],
@@ -1304,6 +1378,7 @@ function ShortcutsList({ shortcuts }: { shortcuts: TillShortcuts }) {
   const classicKeys: [string, string][] = [
     ["F1", "Shortcuts — this list"],
     ["F2", "New Order"],
+    ["Slash", "Move: Code → Search → Round off → Tendered"],
     ["Alt + T", "Table"],
     ["Alt + W", "Waiter Orders"],
     ["Alt + R", "Retrieve — held and saved bills"],
@@ -1367,6 +1442,221 @@ function ShortcutsList({ shortcuts }: { shortcuts: TillShortcuts }) {
 function CashierMenu({`,
     1,
   ],
+  // ---- Professional bordering (owner, Nov 29 2026: "side cart
+  // ka design bilkul bakwas hai, classic bordering bohat weak
+  // hai, structure professional banao"): full-strength line
+  // variables on every field/panel so borders READ in the
+  // light theme (line #d7ecdd melts; line3 #93c7a5 holds),
+  // BILL + PAYMENT as defined rail panels. Edge-to-edge,
+  // zebra rows, selected highlight, F6/F9 colour all kept.
+  [
+    classicFile,
+    `  const barBtn =
+    "shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink2 transition hover:bg-raised hover:text-ink active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";`,
+    `  const barBtn =
+    "shrink-0 whitespace-nowrap rounded-lg border border-line3 bg-panel px-2 py-1 text-xs font-semibold text-ink2 transition hover:bg-raised hover:text-ink active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40";`,
+    1,
+  ],
+  [
+    classicFile,
+    `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line bg-panel px-3 py-1.5 \${GRID_COLS}\`}`,
+    `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line3 bg-inset px-3 py-1.5 \${GRID_COLS}\`}`,
+    1,
+  ],
+  [
+    classicFile,
+    `    <div className="border-b border-line">`,
+    `    <div className="border-b border-line2">`,
+    1,
+  ],
+  [
+    classicFile,
+    `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-2xl border border-line bg-panel p-1.5 shadow-md">`,
+    `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-[5px] border border-line3 bg-panel p-2 shadow-md">`,
+    1,
+  ],
+  [
+    classicFile,
+    `        <div className="border-t border-line pt-1.5">
+          <div className="desktop-net-total">`,
+    `        <div className="border-t border-line3 pt-1.5">
+          <div className="desktop-net-total">`,
+    1,
+  ],
+  [
+    classicFile,
+    `          <div className="border-t border-line pt-1.5">
+            <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
+    `          <div className="mt-1.5 rounded-[5px] border border-line3 bg-inset/40 p-2">
+            <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
+    1,
+  ],
+  [
+    classicFile,
+    `                className="tnum min-w-0 flex-1 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-sm font-semibold text-ink outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30"`,
+    `                className="tnum min-w-0 flex-1 rounded-lg border border-line3 bg-panel px-2.5 py-1.5 text-sm font-semibold text-ink outline-none transition focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30"`,
+    1,
+  ],
+  [
+    classicFile,
+    `            className="h-9 w-[112px] shrink-0 rounded-lg border border-line bg-raised px-3 text-right text-base font-medium text-ink outline-none placeholder:text-faint focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring) disabled:opacity-50"`,
+    `            className="h-9 w-[112px] shrink-0 rounded-lg border border-line3 bg-panel px-3 text-right text-base font-medium text-ink outline-none placeholder:text-faint focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring) disabled:opacity-50"`,
+    1,
+  ],
+  // QTY cell + grams editor inputs (same class string, 2x).
+  [
+    classicFile,
+    `className="tnum h-10 w-[88px] rounded-lg border border-line bg-raised px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"`,
+    `className="tnum h-10 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"`,
+    2,
+  ],
+  // ---- Grid Rate cell: inline rate edit, gated by the item's
+  // Allow Price Change flag (Candela rule). The entry Price
+  // box never edits a line — THIS cell is the only rate edit.
+  [
+    classicFile,
+    `function ClassicBillRow({
+  line,
+  index,
+  selected,
+  onSelect,
+  onSetQty,
+  onSetPortion,
+  onSetWeightGrams,
+}: {
+  line: DesiCartLineView;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+  onSetQty: (key: string, qty: number) => void;
+  onSetPortion: (key: string, portion: Portion) => void;
+  onSetWeightGrams: (key: string, grams: number) => void;
+}) {`,
+    `function ClassicBillRow({
+  line,
+  index,
+  selected,
+  onSelect,
+  onSetQty,
+  onSetLinePrice,
+  onSetPortion,
+  onSetWeightGrams,
+}: {
+  line: DesiCartLineView;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+  onSetQty: (key: string, qty: number) => void;
+  onSetLinePrice?: (key: string, unitPricePaisa: number) => void;
+  onSetPortion: (key: string, portion: Portion) => void;
+  onSetWeightGrams: (key: string, grams: number) => void;
+}) {`,
+    1,
+  ],
+  [
+    classicFile,
+    `                  onSetQty={onSetQty}
+                  // Round 14: the row's portion buttons use the`,
+    `                  onSetQty={onSetQty}
+                  onSetLinePrice={onSetLinePrice}
+                  // Round 14: the row's portion buttons use the`,
+    1,
+  ],
+  [
+    classicFile,
+    `  const [qtyText, setQtyText] = useState<string | null>(null);`,
+    `  const [qtyText, setQtyText] = useState<string | null>(null);
+  // Desktop (owner, Nov 29 2026): the grid Rate cell — the ONLY
+  // place a rate changes (Candela rule), and only for items
+  // whose Allow Price Change flag is ON. A weight line's rate
+  // is its per-kg price; the same gate applies. Typing commits
+  // on blur / Enter through TillApp's setLinePrice (per-bill
+  // only — the item's saved price never changes).
+  const priceChangeAllowed = line.item?.allow_price_change ?? false;
+  const [priceText, setPriceText] = useState<string | null>(null);
+  const [priceError, setPriceError] = useState<string | null>(null);
+  const commitPrice = (raw: string) => {
+    setPriceText(null);
+    if (!priceChangeAllowed || !onSetLinePrice) return;
+    const paisa = rupeesToPaisa(raw);
+    if (paisa === null || paisa <= 0) return;
+    if (paisa !== line.unitPricePaisa) onSetLinePrice(line.key, paisa);
+  };`,
+    1,
+  ],
+  [
+    classicFile,
+    `  useEffect(() => {
+    if (!selected) {
+      setGramsOpen(false);
+      setGramsError(null);
+    }
+  }, [selected]);`,
+    `  useEffect(() => {
+    if (!selected) {
+      setGramsOpen(false);
+      setGramsError(null);
+      setPriceText(null);
+      setPriceError(null);
+    }
+  }, [selected]);`,
+    1,
+  ],
+  [
+    classicFile,
+    `      <span className="tnum pt-0.5 text-right text-sm text-muted">
+        {formatPaisa(line.unitPricePaisa)}
+      </span>`,
+    `      <span className="flex justify-end">
+        <input
+          className="tnum h-10 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"
+          type="text"
+          inputMode="decimal"
+          value={priceText ?? paisaToRupeesInput(line.unitPricePaisa)}
+          readOnly={!priceChangeAllowed}
+          onChange={(e) => {
+            setPriceText(e.target.value);
+            setPriceError(null);
+          }}
+          onBlur={(e) => commitPrice(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              commitPrice((e.target as HTMLInputElement).value);
+              (e.target as HTMLInputElement).blur();
+            }
+            if (e.key === "Escape") {
+              setPriceText(null);
+              (e.target as HTMLInputElement).blur();
+            }
+          }}
+          onFocus={() => {
+            if (!priceChangeAllowed)
+              setPriceError(
+                "You are not allowed to change the price of this product",
+              );
+          }}
+          onClick={(e) => e.stopPropagation()}
+          aria-label={\`Price for \${line.name}\`}
+        />
+      </span>`,
+    1,
+  ],
+  [
+    classicFile,
+    `      </div>
+      {/* Grams editor — the weight line's grams control, inline`,
+    `      </div>
+      {priceError !== null && (
+        <p
+          className="px-3 pb-1.5 text-xs font-medium text-(--desi-bad-text)"
+          role="alert"
+        >
+          {priceError}
+        </p>
+      )}
+      {/* Grams editor — the weight line's grams control, inline`,
+    1,
+  ],
   // ---- TillApp: setLinePrice + prop.
   [
     tillFile,
@@ -1382,11 +1672,14 @@ function CashierMenu({`,
   }
 
   /** Desktop Classic (owner, Nov 29 2026): set one cart line's
-   *  unit price from the entry row's Price box (the CashCarry
-   *  flow — the top Price field edits the just-added line). The
-   *  unit price the bill shows is base + variant delta, so the
-   *  base moves and the delta (and the addons) stay as they are.
-   *  A non-positive price is refused, never applied. */
+   *  unit price — called ONLY from the bill grid's Rate cell,
+   *  and only for items whose Allow Price Change flag is ON
+   *  (Candela rule; the entry Price box is a read-only readout
+   *  and never edits a line). Per-bill only: the item's saved
+   *  price never changes. The unit price the bill shows is
+   *  base + variant delta, so the base moves and the delta
+   *  (and the addons) stay as they are. A non-positive price
+   *  is refused, never applied. */
   function setLinePrice(key: string, unitPricePaisa: number) {
     const clean = Math.round(unitPricePaisa);
     if (!Number.isFinite(clean) || clean <= 0) return;
@@ -1414,8 +1707,8 @@ function CashierMenu({`,
     `  onSetQty: (key: string, qty: number) => void;`,
     `  onSetQty: (key: string, qty: number) => void;
   /** Desktop Classic (owner, Nov 29 2026): set one line's unit
-   *  price from the entry row's Price box. Optional — only the
-   *  Classic entry row uses it. */
+   *  price from the bill grid's Rate cell (Allow Price Change
+   *  items only). Optional — only the Classic grid uses it. */
   onSetLinePrice?: (key: string, unitPricePaisa: number) => void;`,
     1,
   ],

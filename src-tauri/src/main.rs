@@ -740,6 +740,14 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     // Menu photos: bundled live photos copied into the writable
     // app-data media dir; the POS serves + uploads from MEDIA_DIR.
     let media_dir = ensure_media(app);
+    // Data Reset backup (owner, Nov 29): the POS-side reset API
+    // takes a pg_dump BEFORE any delete and refuses to run when
+    // the backup fails. It needs the bundled postgres bin dir
+    // (pg_dump.exe) and a writable backups folder in the app-data
+    // dir — hand both over as env (no new Tauri command needed).
+    let pg_bin_dir = resource(app, "postgres/bin");
+    let backup_dir = data_dir(app).join("backups");
+    let _ = std::fs::create_dir_all(&backup_dir);
     let pos_server_dir = resource(app, "pos-server/apps/app");
     let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
@@ -766,6 +774,8 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
         .env("REALTIME_URL", format!("http://127.0.0.1:{}", realtime_port()))
         .env("REALTIME_PUBLISH_KEY", &publish_key)
         .env("MEDIA_DIR", &media_dir)
+        .env("DESKTOP_PG_BIN", &pg_bin_dir)
+        .env("DESKTOP_BACKUP_DIR", &backup_dir)
         .env("TZ", "Asia/Karachi")
         .stdin(Stdio::null())
         .stdout(Stdio::from(log_file))

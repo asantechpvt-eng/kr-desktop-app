@@ -99,18 +99,34 @@ jobs:
           set -e
           if [ -z "$KEYSTORE_FILE" ]; then echo "debug build (no keystore) — only signed releases publish, skipping"; exit 0; fi
           if [ -z "$VPS_UPDATE_SSH_KEY" ]; then echo "ERROR: signed build but VPS_UPDATE_SSH_KEY secret not set — cannot publish"; exit 1; fi
-          cat > "$RUNNER_TEMP/tablet-latest.json" <<'JSON'
-          {"version":"0.1.4","versionCode":5,"url":"https://asanaipos.com/desktop-updates/kkr-tablet-pos-0.1.4.apk","notes":"KKR Tablet POS update"}
+          # Version comes from the gradle file — the single source
+          # of truth (owner, Nov 29: tablet version == desktop
+          # version; versionCode = major*10000 + minor*100 + patch).
+          # The JSON + APK filename are derived from it, so they can
+          # never disagree with the APK itself. On a tablet-v* tag
+          # the tag must match gradle, or the publish fails loudly.
+          VERSION="$(grep -o 'versionName "[^"]*"' tablet-app/app/build.gradle | head -1 | sed 's/versionName "//; s/"$//')"
+          VERSION_CODE="$(grep -o 'versionCode [0-9]*' tablet-app/app/build.gradle | head -1 | awk '{print $2}')"
+          if [ -z "$VERSION" ] || [ -z "$VERSION_CODE" ]; then echo "ERROR: could not read version from tablet-app/app/build.gradle"; exit 1; fi
+          case "${{ github.ref }}" in
+            refs/tags/tablet-v*)
+              TAG_VERSION="${GITHUB_REF_NAME#tablet-v}"
+              if [ "$TAG_VERSION" != "$VERSION" ]; then echo "ERROR: tag tablet-v$TAG_VERSION does not match gradle versionName $VERSION — bump gradle first"; exit 1; fi
+              ;;
+          esac
+          echo "publishing tablet $VERSION (versionCode $VERSION_CODE)"
+          cat > "$RUNNER_TEMP/tablet-latest.json" <<JSON
+          {"version":"$VERSION","versionCode":$VERSION_CODE,"url":"https://asanaipos.com/desktop-updates/kkr-tablet-pos-$VERSION.apk","notes":"KKR Tablet POS update"}
           JSON
           printf '%s' "$VPS_UPDATE_SSH_KEY" > "$RUNNER_TEMP/update-key"
           chmod 600 "$RUNNER_TEMP/update-key"
-          cp "$RUNNER_TEMP/kkr-tablet-pos.apk" "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk"
-          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/desktop-updates/
-          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
+          cp "$RUNNER_TEMP/kkr-tablet-pos.apk" "$RUNNER_TEMP/kkr-tablet-pos-$VERSION.apk"
+          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-$VERSION.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/desktop-updates/
+          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-$VERSION.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
           ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "chmod -R a+rX /opt/desktop-updates /opt/asanaipos-website/html/desktop-updates"
           # Verify the files actually landed (Nov 28 lesson: scp failures
           # were silent without set -e and the step still said success).
-          ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "test -s /opt/asanaipos-website/html/desktop-updates/kkr-tablet-pos-0.1.4.apk && test -s /opt/asanaipos-website/html/desktop-updates/tablet-latest.json && cat /opt/asanaipos-website/html/desktop-updates/tablet-latest.json"
+          ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "test -s /opt/asanaipos-website/html/desktop-updates/kkr-tablet-pos-$VERSION.apk && test -s /opt/asanaipos-website/html/desktop-updates/tablet-latest.json && cat /opt/asanaipos-website/html/desktop-updates/tablet-latest.json"
           echo "tablet update published to https://asanaipos.com/desktop-updates/"
 
       # Self-report: push status + per-step outcomes (+ log tail on

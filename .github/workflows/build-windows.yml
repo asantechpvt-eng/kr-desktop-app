@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.12.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.13.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -193,6 +193,20 @@ jobs:
           node scripts/patch-demand-autodeliver.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-demand-auto.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Desktop-only Data Reset + Month Closing (owner, Nov 29):
+      # Settings cards + owner-only API routes. Reset takes a
+      # pg_dump backup BEFORE any delete (fails closed), wipes
+      # transactional history by category + date range, and can
+      # never touch a closed month; month closing freezes the
+      # per-month summary. Runs after patch_sync (anchors on its
+      # Settings lines). The smoke test asserts the tables +
+      # bundle markers.
+      - name: Patch POS data reset + month closing for desktop
+        id: patch_reset
+        run: |
+          node scripts/patch-data-reset.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-reset.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # Desktop-only design round 2 (owner, Nov 28): zebra bill
       # lines, bigger header numbers, Bill/Payment rail sections,
       # F6/F9 highlight, List view removed (Classic + Cards only).
@@ -222,15 +236,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Desktop-only Classic entry row + shortcuts (owner, Nov 29):
-      # Candela-style Code/Search/Qty/Price entry (Qty/Price edit
-      # the just-added line), a shortcut key for every Classic
-      # action (F1 list, F2 New Order, Alt+letter, +/-/Delete),
-      # de-congested + flattened top block (no wrapper bars).
-      # Runs last so it composes on top of every earlier patch.
+      # Candela-style Code/Search/Qty/Price entry (Qty edits the
+      # just-added line; Price is a read-only rate readout; the
+      # grid Rate cell is the only rate edit), a shortcut key for
+      # every Classic action (F1 list, F2 New Order, Alt+letter,
+      # +/-/Delete, "/" focus cycle), professional bordering.
       - name: Patch POS Classic entry + shortcuts for desktop
         id: patch_entry
         run: |
           node scripts/patch-classic-entry.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-entry.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only Allow Price Change flag (owner, Nov 29):
+      # plumbs menu_items.allow_price_change (db-init/902)
+      # through the item API + edit screen; the Classic grid
+      # Rate cell (patch_entry) gates on it. Runs last.
+      - name: Patch POS Allow Price Change flag for desktop
+        id: patch_price
+        run: |
+          node scripts/patch-allow-price-change.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-price.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -343,6 +367,9 @@ jobs:
             # Demand original send time (Nov 29): the 901 file adds
             # stock_demands.client_sent_at on the same numeric path.
             Copy-Item db-init/901_desktop_demand_client_sent_at.sql installer/package/resources/db-init/
+            # Data Reset + Month Closing (Nov 29): the 902 file adds
+            # data_reset_log + month_closings (+ DELETE grants).
+            Copy-Item db-init/902_desktop_data_reset_month_closing.sql installer/package/resources/db-init/
             Copy-Item db-init/seed-extra.sql installer/package/resources/db-init/
             # Bundled menu photos (live KKR media volume, committed under
             # media/<tenant>/). The seed's menu_items.image_url values
@@ -486,6 +513,16 @@ jobs:
               & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -c "SELECT client_sent_at FROM stock_demands LIMIT 1;" | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "demand time check failed: stock_demands.client_sent_at missing" }
               Write-Output "SMOKE DEMAND TIME OK"
+              # Data Reset + Month Closing (Nov 29): migration 902's
+              # tables must exist or the Settings cards 500.
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -c "SELECT count(*) FROM month_closings; SELECT count(*) FROM data_reset_log;" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "reset tables check failed: month_closings/data_reset_log missing" }
+              Write-Output "SMOKE RESET TABLES OK"
+              # Allow Price Change (Nov 29): migration 902's column
+              # must exist or every item read 500s.
+              & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -c "SELECT allow_price_change FROM menu_items LIMIT 1;" | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "price flag check failed: menu_items.allow_price_change missing" }
+              Write-Output "SMOKE PRICE FLAG OK"
               $ucount = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
               if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
               Write-Output "SMOKE USERS OK: $ucount users seeded"
@@ -601,6 +638,28 @@ jobs:
                 $keysHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-shortcuts-list" -List | Select-Object -First 1
                 if (-not $keysHit) { throw "classic shortcuts patch missing from bundle (desktop-shortcuts-list not found)" }
                 Write-Output "SMOKE SHORTCUTS PATCH OK"
+                # Data Reset (owner, Nov 29): the Settings card must
+                # be in the client bundle.
+                $resetHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-data-reset" -List | Select-Object -First 1
+                if (-not $resetHit) { throw "data reset patch missing from bundle (desktop-data-reset not found)" }
+                Write-Output "SMOKE DATA RESET OK"
+                # Month Closing (owner, Nov 29): the Settings card
+                # must be in the client bundle.
+                $monthHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-month-closing" -List | Select-Object -First 1
+                if (-not $monthHit) { throw "month closing patch missing from bundle (desktop-month-closing not found)" }
+                Write-Output "SMOKE MONTH CLOSING OK"
+                # Allow Price Change (owner, Nov 29): the flag +
+                # the grid refusal message must be in the bundle.
+                $priceHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "allow_price_change" -List | Select-Object -First 1
+                if (-not $priceHit) { throw "price change patch missing from bundle (allow_price_change not found)" }
+                $refuseHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "You are not allowed to change the price of this product" -List | Select-Object -First 1
+                if (-not $refuseHit) { throw "price change refusal missing from bundle" }
+                Write-Output "SMOKE PRICE CHANGE OK"
+                # Code preview (owner, Nov 29): typing a code shows
+                # the matched item under the Code field.
+                $codePrevHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-code-preview" -List | Select-Object -First 1
+                if (-not $codePrevHit) { throw "code preview missing from bundle (desktop-code-preview not found)" }
+                Write-Output "SMOKE CODE PREVIEW OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -628,8 +687,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.12
-          path: installer/kkr-desktop-pos-setup-2.27.12.exe
+          name: kkr-desktop-pos-setup-2.27.13
+          path: installer/kkr-desktop-pos-setup-2.27.13.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -650,18 +709,18 @@ jobs:
           # values; the key is a single line so Trim is safe.
           $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim() }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.12.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.13.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.12"
+            version = "2.27.13"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.12.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.13.exe"
               }
             }
           }
@@ -671,9 +730,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.12
+          name: kkr-desktop-update-2.27.13
           path: |
-            installer/kkr-desktop-pos-setup-2.27.12.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.13.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -696,7 +755,7 @@ jobs:
           $keyFile = "$env:RUNNER_TEMP\update-key"
           Set-Content -Path $keyFile -Value $env:VPS_UPDATE_SSH_KEY -NoNewline
           icacls $keyFile /inheritance:r /grant:r "$env:USERNAME`:R" | Out-Null
-          $exe = "installer/kkr-desktop-pos-setup-2.27.12.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.13.exe"
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/desktop-updates/
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
@@ -722,7 +781,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
@@ -732,7 +791,7 @@ jobs:
                 echo "----- pos-build.log (error lines) -----"
                 grep -n -i "error" "$RT/pos-build.log" | head -40
               fi
-              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-sync.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-demand-auto.log patch-design2.log patch-date.log patch-cancel.log patch-entry.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
+              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-sync.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-demand-auto.log patch-reset.log patch-design2.log patch-date.log patch-cancel.log patch-entry.log patch-price.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
                   echo ""
                   echo "----- $f (last 120 lines) -----"

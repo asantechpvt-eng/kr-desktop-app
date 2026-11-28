@@ -147,6 +147,8 @@ node scripts\patch-demand-noqueue.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-demand-autodeliver.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-data-reset.mjs pos-repo
+if errorlevel 1 goto :fail
 node scripts\patch-design-round2.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-date-parser.mjs pos-repo
@@ -154,6 +156,8 @@ if errorlevel 1 goto :fail
 node scripts\patch-cancel-noapproval.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-classic-entry.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-allow-price-change.mjs pos-repo
 if errorlevel 1 goto :fail
 echo.
 
@@ -246,6 +250,7 @@ if errorlevel 1 goto :fail
 copy /y db-init\seed-first-run.sql installer\package\resources\db-init\ >nul
 copy /y db-init\900_desktop_live_schema_parity.sql installer\package\resources\db-init\ >nul
 copy /y db-init\901_desktop_demand_client_sent_at.sql installer\package\resources\db-init\ >nul
+copy /y db-init\902_desktop_data_reset_month_closing.sql installer\package\resources\db-init\ >nul
 copy /y db-init\seed-extra.sql installer\package\resources\db-init\ >nul
 if errorlevel 1 goto :fail
 
