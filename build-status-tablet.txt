@@ -1,5 +1,5 @@
 build-status: success
-ref: refs/tags/tablet-v0.1.3
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46075109145
-at: 2026-11-27 22:13:41 +00:00
-steps: checkout=success java=success gradle=success build_apk=success upload=success
+ref: refs/tags/tablet-v0.1.4
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46176346720
+at: 2026-11-28 18:34:09 +00:00
+steps: checkout=success java=success gradle=success decode_keystore=success build_apk=success upload=success publish_update=success
