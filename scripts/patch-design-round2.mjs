@@ -1,6 +1,12 @@
 // Desktop-only design round 2 (owner, Nov 28: "professional look
 // nikalni hai" + "classic or card view rkho list view hta do"):
 //  - Bill lines: zebra shading + stronger selected-line highlight.
+//    Strengthened Nov 29 (owner: rows looked flat/white, current
+//    line must have its own colour): zebra = --desi-accent-soft
+//    token (accent at 10% alpha; was bg-inset/30, invisible on
+//    the white light panel); selected = accent tint at 26% +
+//    4px accent bar, clearly distinct from the zebra rows in
+//    both themes.
 //  - Header numbers (Order #, Opening float, Expected cash) bigger.
 //  - Totals rail split into "Bill" and "Payment" sections.
 //  - F9 (KOT) + F6 (Pay) buttons accent-highlighted.
@@ -24,8 +30,15 @@ const read = (f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
 const CSS_MARKER = "/* desktop: design round 2 (owner, Nov 28) */";
 const CSS = `
 ${CSS_MARKER}
+.desktop-row-alt {
+  background-color: var(--desi-accent-soft);
+}
+.desktop-row-alt:hover {
+  background-color: var(--color-raised);
+}
 .desktop-row-selected {
-  box-shadow: inset 3px 0 0 var(--desi-accent);
+  background-color: color-mix(in srgb, var(--desi-accent) 26%, transparent);
+  box-shadow: inset 4px 0 0 var(--desi-accent);
 }
 .desktop-fkey-hot {
   background: var(--desi-accent) !important;
@@ -45,7 +58,7 @@ const EDITS = [
     `selected
             ? "bg-(--desi-sel-bg) desktop-row-selected"
             : index % 2 === 1
-              ? "bg-inset/30 hover:bg-raised"
+              ? "desktop-row-alt"
               : "hover:bg-raised"`,
     1,
   ],
