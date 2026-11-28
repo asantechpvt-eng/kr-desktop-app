@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.27.10.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.27.11.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -207,6 +207,18 @@ jobs:
         id: patch_cancel
         run: |
           node scripts/patch-cancel-noapproval.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-cancel.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only Classic entry row + shortcuts (owner, Nov 29):
+      # Candela-style Code/Search/Qty/Price entry (Qty/Price edit
+      # the just-added line), a shortcut key for every Classic
+      # action (F1 list, F2 New Order, Alt+letter, +/-/Delete),
+      # de-congested + flattened top block (no wrapper bars).
+      # Runs last so it composes on top of every earlier patch.
+      - name: Patch POS Classic entry + shortcuts for desktop
+        id: patch_entry
+        run: |
+          node scripts/patch-classic-entry.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-entry.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -548,6 +560,16 @@ jobs:
                 $cancelHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "with your reason" -List | Select-Object -First 1
                 if (-not $cancelHit) { throw "cancel patch missing from bundle (with your reason not found)" }
                 Write-Output "SMOKE CANCEL PATCH OK"
+                # Classic entry row (owner, Nov 29): the Code field
+                # marker must be in the client bundle.
+                $entryHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-entry-code" -List | Select-Object -First 1
+                if (-not $entryHit) { throw "classic entry patch missing from bundle (desktop-entry-code not found)" }
+                Write-Output "SMOKE ENTRY PATCH OK"
+                # Classic shortcuts (owner, Nov 29): the Shortcuts
+                # list marker must be in the client bundle.
+                $keysHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-shortcuts-list" -List | Select-Object -First 1
+                if (-not $keysHit) { throw "classic shortcuts patch missing from bundle (desktop-shortcuts-list not found)" }
+                Write-Output "SMOKE SHORTCUTS PATCH OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -575,8 +597,8 @@ jobs:
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.27.10
-          path: installer/kkr-desktop-pos-setup-2.27.10.exe
+          name: kkr-desktop-pos-setup-2.27.11
+          path: installer/kkr-desktop-pos-setup-2.27.11.exe
           if-no-files-found: error
 
       # Auto-update signing (runs only when the owner has pasted the two
@@ -597,18 +619,18 @@ jobs:
           # values; the key is a single line so Trim is safe.
           $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim() }
-          $exe = "installer/kkr-desktop-pos-setup-2.27.10.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.11.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.27.10"
+            version = "2.27.11"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.10.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.27.11.exe"
               }
             }
           }
@@ -618,9 +640,9 @@ jobs:
         id: upload_update
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.27.10
+          name: kkr-desktop-update-2.27.11
           path: |
-            installer/kkr-desktop-pos-setup-2.27.10.exe.sig
+            installer/kkr-desktop-pos-setup-2.27.11.exe.sig
             installer/latest.json
           if-no-files-found: ignore
 
@@ -643,7 +665,7 @@ jobs:
           $keyFile = "$env:RUNNER_TEMP\update-key"
           Set-Content -Path $keyFile -Value $env:VPS_UPDATE_SSH_KEY -NoNewline
           icacls $keyFile /inheritance:r /grant:r "$env:USERNAME`:R" | Out-Null
-          $exe = "installer/kkr-desktop-pos-setup-2.27.10.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.27.11.exe"
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/desktop-updates/
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
@@ -669,7 +691,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
@@ -679,7 +701,7 @@ jobs:
                 echo "----- pos-build.log (error lines) -----"
                 grep -n -i "error" "$RT/pos-build.log" | head -40
               fi
-              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-sync.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-design2.log patch-date.log patch-cancel.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
+              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-sync.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-design2.log patch-date.log patch-cancel.log patch-entry.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
                   echo ""
                   echo "----- $f (last 120 lines) -----"

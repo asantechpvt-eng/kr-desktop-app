@@ -33,7 +33,7 @@
 !define APP_NAME "KKR Desktop POS"
 !define APP_EXE "kkr-desktop-pos.exe"
 !define COMPANY "AsanTech (Pvt) Ltd"
-!define VERSION "2.27.10"
+!define VERSION "2.27.11"
 !define INSTALL_DIR "$LOCALAPPDATA\KKR Desktop POS"
 !define APP_DIR ".\package"   ; packaging step assembles the files here
 
@@ -57,15 +57,40 @@ Section "Install" SecInstall
   ; auto-updater runs this installer silently while the app is open).
   ExecWait 'taskkill /F /IM "${APP_EXE}"'
   ; Kill EVERY process still running from the install dir (node /
-  ; realtime / postgres sidecars). Killing only the shell exe above
-  ; orphaned the node sidecars, which kept resources\node\node.exe
-  ; locked and killed the 2.27.9 update with "Error opening file
-  ; for writing" (owner, Nov 28) — leaving a mixed install. $$_ is
-  ; a literal $_ for PowerShell; $INSTDIR is expanded by NSIS.
-  ; Only processes under $INSTDIR are touched — never other apps.
-  nsExec::ExecToLog `powershell -NoProfile -Command "Get-Process | ForEach-Object { try { if ($$_.Path -like '$INSTDIR*') { $$_ } } catch {} } | Stop-Process -Force -ErrorAction SilentlyContinue"`
+  ; realtime / postgres sidecars) and WAIT until they are really
+  ; gone. v1 (2.27.10) used Get-Process .Path + a flat 2s sleep —
+  ; on the owner's PC (Nov 29) node.exe and the postgres DLLs
+  ; were STILL locked ("Error opening file for writing") and an
+  ; Ignore click left a mixed install again. v2: CIM
+  ; ExecutablePath (reliable where .Path is not), re-kill +
+  ; recount every second for up to ~20s until zero remain.
+  ; $$_ / $$t / $$p are literal $_ / $t / $p for PowerShell;
+  ; $INSTDIR is expanded by NSIS. Only processes under $INSTDIR
+  ; are touched — never other apps. (This installer runs from
+  ; %TEMP%, never from $INSTDIR, so it cannot kill itself.)
+  nsExec::ExecToLog `powershell -NoProfile -Command "$$t = 0; while ($$t -lt 20) { $$p = Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like '$INSTDIR*' }; if (-not $$p) { break }; $$p | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; $$t++ }"`
   Pop $0
-  Sleep 2000
+  ; FAIL CLOSED: prove the two sidecar exes are writable BEFORE
+  ; copying anything. If either is still locked, stop here with
+  ; a clear message — a partial/mixed install must be
+  ; impossible. (A fresh install has no files yet — each probe
+  ; only runs when its file exists.)
+  IfFileExists "$INSTDIR\resources\node\node.exe" 0 inst_probe_pg
+    ClearErrors
+    FileOpen $1 "$INSTDIR\resources\node\node.exe" a
+    IfErrors inst_files_locked
+    FileClose $1
+  inst_probe_pg:
+  IfFileExists "$INSTDIR\resources\postgres\bin\postgres.exe" 0 inst_files_free
+    ClearErrors
+    FileOpen $1 "$INSTDIR\resources\postgres\bin\postgres.exe" a
+    IfErrors inst_files_locked
+    FileClose $1
+  Goto inst_files_free
+  inst_files_locked:
+    MessageBox MB_OK|MB_ICONSTOP "KKR Desktop POS band kar ke setup dobara chalain."
+    Abort
+  inst_files_free:
   SetOutPath "$INSTDIR"
   ; Main binary + sidecar resources (assembled by the packaging step).
   File "${APP_DIR}\${APP_EXE}"
@@ -106,6 +131,13 @@ SectionEnd
 Section "Uninstall"
   ; Stop a running instance first — do not delete files under a live process.
   ExecWait 'taskkill /F /IM "${APP_EXE}"'
+  ; Same CIM kill + wait as Install (v2): the sidecars must be
+  ; gone before anything is deleted, or RMDir /r silently
+  ; leaves locked files behind. (The uninstaller itself runs
+  ; from %TEMP% — NSIS self-copies it there — so it never
+  ; matches the $INSTDIR pattern.)
+  nsExec::ExecToLog `powershell -NoProfile -Command "$$t = 0; while ($$t -lt 20) { $$p = Get-CimInstance Win32_Process | Where-Object { $$_.ExecutablePath -like '$INSTDIR*' }; if (-not $$p) { break }; $$p | ForEach-Object { Stop-Process -Id $$_.ProcessId -Force -ErrorAction SilentlyContinue }; Start-Sleep -Seconds 1; $$t++ }"`
+  Pop $0
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\resources"

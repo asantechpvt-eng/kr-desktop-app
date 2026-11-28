@@ -151,6 +151,8 @@ node scripts\patch-date-parser.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-cancel-noapproval.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-classic-entry.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------
