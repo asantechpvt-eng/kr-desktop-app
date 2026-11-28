@@ -35,21 +35,79 @@ jobs:
           # AGP 8.5.2 needs Gradle 8.x — Gradle 9 breaks dependency resolution.
           gradle-version: "8.9"
 
-      - name: Build debug APK
+      # Release signing (owner, Nov 28): the keystore lives only in
+      # GitHub secrets (TABLET_KEYSTORE_BASE64 + TABLET_KEYSTORE_PASSWORD).
+      # When the secret is absent the build stays a debug build and
+      # nothing publishes. The stable keystore is what lets a new
+      # APK install over the old one (in-app update).
+      - name: Decode release keystore
+        id: decode_keystore
+        shell: bash
+        env:
+          TABLET_KEYSTORE_BASE64: ${{ secrets.TABLET_KEYSTORE_BASE64 }}
+          TABLET_KEYSTORE_PASSWORD: ${{ secrets.TABLET_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$TABLET_KEYSTORE_BASE64" ]; then
+            echo "TABLET_KEYSTORE_BASE64 secret not set — debug build, skipping keystore decode"
+            exit 0
+          fi
+          echo "$TABLET_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tablet-release.keystore"
+          {
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/tablet-release.keystore"
+            echo "KEYSTORE_PASSWORD=$TABLET_KEYSTORE_PASSWORD"
+            echo "KEY_ALIAS=kkr-tablet"
+            echo "KEY_PASSWORD=$TABLET_KEYSTORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "release keystore decoded — signed release build"
+
+      - name: Build APK
         id: build_apk
         working-directory: tablet-app
         shell: bash
         run: |
           set -o pipefail
-          gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+          if [ -n "$KEYSTORE_FILE" ]; then
+            echo "signed release build"
+            gradle assembleRelease --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+            cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/kkr-tablet-pos.apk"
+          else
+            echo "debug build (no keystore secret)"
+            gradle assembleDebug --stacktrace 2>&1 | tee "$RUNNER_TEMP/android-build.log"
+            cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/kkr-tablet-pos.apk"
+          fi
 
       - name: Upload APK
         id: upload
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-tablet-pos-debug
-          path: tablet-app/app/build/outputs/apk/debug/app-debug.apk
+          name: kkr-tablet-pos
+          path: ${{ runner.temp }}/kkr-tablet-pos.apk
           if-no-files-found: error
+
+      # Publish the signed tablet update to the VPS (owner, Nov 28):
+      # the app reads https://asanaipos.com/desktop-updates/tablet-latest.json
+      # — served by the existing asanaipos-website nginx from
+      # /opt/asanaipos-website/html/desktop-updates/ (canonical copy
+      # in /opt/desktop-updates/). Runs only for signed release
+      # builds; otherwise skips quietly like the desktop publish.
+      - name: Publish tablet update to VPS
+        id: publish_update
+        shell: bash
+        env:
+          VPS_UPDATE_SSH_KEY: ${{ secrets.VPS_UPDATE_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_UPDATE_SSH_KEY" ]; then echo "VPS_UPDATE_SSH_KEY secret not set — skipping publish"; exit 0; fi
+          if [ -z "$KEYSTORE_FILE" ]; then echo "debug build (no keystore) — only signed releases publish, skipping"; exit 0; fi
+          cat > "$RUNNER_TEMP/tablet-latest.json" <<'JSON'
+          {"version":"0.1.4","versionCode":5,"url":"https://asanaipos.com/desktop-updates/kkr-tablet-pos-0.1.4.apk","notes":"KKR Tablet POS update"}
+          JSON
+          printf '%s' "$VPS_UPDATE_SSH_KEY" > "$RUNNER_TEMP/update-key"
+          chmod 600 "$RUNNER_TEMP/update-key"
+          cp "$RUNNER_TEMP/kkr-tablet-pos.apk" "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk"
+          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/desktop-updates/
+          scp -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new "$RUNNER_TEMP/kkr-tablet-pos-0.1.4.apk" "$RUNNER_TEMP/tablet-latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/
+          ssh -i "$RUNNER_TEMP/update-key" -o StrictHostKeyChecking=accept-new root@173.249.1.222 "chmod -R a+rX /opt/desktop-updates /opt/asanaipos-website/html/desktop-updates"
+          echo "tablet update published to https://asanaipos.com/desktop-updates/"
 
       # Self-report: push status + per-step outcomes (+ log tail on
       # failure) to the `build-status` branch. Never fails the job.
@@ -63,7 +121,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} java=${{ steps.java.outcome }} gradle=${{ steps.gradle.outcome }} build_apk=${{ steps.build_apk.outcome }} upload=${{ steps.upload.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} java=${{ steps.java.outcome }} gradle=${{ steps.gradle.outcome }} decode_keystore=${{ steps.decode_keystore.outcome }} build_apk=${{ steps.build_apk.outcome }} upload=${{ steps.upload.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               echo ""
               echo "----- What went wrong -----"

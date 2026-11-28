@@ -11,14 +11,34 @@ android {
         applicationId "com.asantech.kkr.tablet"
         minSdk 24
         targetSdk 35
-        versionCode 4
-        versionName "0.1.3"
+        versionCode 5
+        versionName "0.1.4"
+    }
+
+    // Release signing (owner, Nov 28): driven entirely by env vars
+    // set in CI from GitHub secrets (TABLET_KEYSTORE_BASE64 decoded
+    // to KEYSTORE_FILE + TABLET_KEYSTORE_PASSWORD). Applied ONLY
+    // when KEYSTORE_FILE is set, so local/debug builds keep working
+    // unsigned. A stable keystore is what makes in-app APK updates
+    // install over the previous version.
+    signingConfigs {
+        release {
+            if (System.getenv("KEYSTORE_FILE")) {
+                storeFile file(System.getenv("KEYSTORE_FILE"))
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS") ?: "kkr-tablet"
+                keyPassword System.getenv("KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (System.getenv("KEYSTORE_FILE")) {
+                signingConfig signingConfigs.release
+            }
         }
     }
     compileOptions {

@@ -13,4 +13,15 @@
     <string name="change_address">Address badlein</string>
     <string name="scan_qr">QR Scan karein</string>
     <string name="scan_prompt">Till PC par Settings mein QR dikhayein — usi ko scan karein</string>
+    <!-- In-app update (owner, Nov 28). -->
+    <string name="update_check_button">Update check karein</string>
+    <string name="update_available_title">Naya version available hai</string>
+    <string name="update_now">Update karein</string>
+    <string name="update_later">Baad mein</string>
+    <string name="update_permission_title">Install ki ijazat dein</string>
+    <string name="update_permission_message">Update install karne ke liye aik dafa ijazat deni hogi — Settings khul jayegi. Wahan ijazat on kar ke wapis aayein, phir dobara Update dabayein.</string>
+    <string name="update_downloading">Update download ho raha hai...</string>
+    <string name="update_up_to_date">App up to date hai</string>
+    <string name="update_check_failed">Update check nahi ho saka — internet check karein</string>
+    <string name="update_download_failed">Update download nahi ho saka — internet check karein</string>
 </resources>

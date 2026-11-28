@@ -63,6 +63,15 @@
             android:gravity="center"
             android:text="@string/setup_searching"
             android:textSize="16sp" />
+
+        <!-- In-app update (owner, Nov 28): manual update check. -->
+        <Button
+            android:id="@+id/update_check_button"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/update_check_button"
+            android:textSize="18sp" />
     </LinearLayout>
 
     <!-- Shown when the till cannot be reached (never a browser error page). -->
@@ -125,5 +134,14 @@
             android:layout_marginTop="12dp"
             android:text="@string/scan_qr"
             android:textSize="20sp" />
+
+        <!-- In-app update (owner, Nov 28): manual update check. -->
+        <Button
+            android:id="@+id/update_check_button_error"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/update_check_button"
+            android:textSize="18sp" />
     </LinearLayout>
 </FrameLayout>

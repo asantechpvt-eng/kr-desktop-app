@@ -189,6 +189,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.scan_qr_button).setOnClickListener(scanClick)
         findViewById<Button>(R.id.scan_qr_button_error).setOnClickListener(scanClick)
 
+        // In-app update (owner, Nov 28): manual check from the
+        // setup/error screens; the automatic check below runs once
+        // per process and only speaks up if a newer APK exists.
+        val updateClick = View.OnClickListener { UpdateChecker.check(this, manual = true) }
+        findViewById<Button>(R.id.update_check_button).setOnClickListener(updateClick)
+        findViewById<Button>(R.id.update_check_button_error).setOnClickListener(updateClick)
+
         val saved = prefs.getString(KEY_TILL_HOST, "") ?: ""
         if (saved.isEmpty()) {
             showSetup()
@@ -196,6 +203,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             loadPos(saved, prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT), restore = false)
         }
+
+        UpdateChecker.check(this, manual = false)
     }
 
     override fun onResume() {
