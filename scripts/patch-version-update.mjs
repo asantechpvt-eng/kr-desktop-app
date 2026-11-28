@@ -52,6 +52,7 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [machineCode, setMachineCode] = useState("");
@@ -131,20 +132,20 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       const d = Number(e?.payload?.downloaded ?? 0);
       const total = e?.payload?.total ?? null;
       setDownloading(true);
-      if (total && Number(total) > 0)
-        setStatus(
-          "Downloading… " +
-            Math.min(100, Math.floor((d / Number(total)) * 100)) +
-            "%",
-        );
-      else setStatus("Downloading… " + (d / 1048576).toFixed(1) + " MB");
+      if (total && Number(total) > 0) {
+        const pct = Math.min(100, Math.floor((d / Number(total)) * 100));
+        setProgress(pct);
+        setStatus("Downloading… " + pct + "%");
+      } else setStatus("Downloading… " + (d / 1048576).toFixed(1) + " MB");
     });
     listen("update-downloaded", () => {
       setDownloading(false);
+      setProgress(null);
       setStatus("Installing… app dobara khulegi.");
     });
     listen("update-error", () => {
       setDownloading(false);
+      setProgress(null);
       setStatus("Could not check for updates. Please try again.");
     });
     return () => {
@@ -196,6 +197,7 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
     } finally {
       setBusy(false);
       setDownloading(false);
+      setProgress(null);
     }
   };
   return (
@@ -239,6 +241,14 @@ function DesktopVersionUpdate({ canUpdate }: { canUpdate: boolean }) {
       )}
       {status && (
         <p className="shell-navlabel px-3 text-xs text-faint">{status}</p>
+      )}
+      {downloading && progress !== null && (
+        <div className="shell-navlabel mx-3 mt-1 h-1.5 overflow-hidden rounded-full bg-inset">
+          <div
+            className="h-full rounded-full bg-emerald-500 transition-[width] duration-300"
+            style={{ width: progress + "%" }}
+          />
+        </div>
       )}
       {showKey && (
         <div
