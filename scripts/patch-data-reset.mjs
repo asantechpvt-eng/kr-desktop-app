@@ -12,7 +12,14 @@
 //   2. GET/POST /api/desktop/month-closing — month list with
 //      summaries (stored for closed months, live-computed for
 //      open ones) + close a past month. Owner role only.
-//   3. Settings cards DesktopDataResetCard +
+//   3. GET/POST /api/desktop/backup — Backup + Import (owner,
+//      Nov 29 2026): full pg_dump backups + per-month SQL
+//      exports of the transactional rows, a backup list, and
+//      restore/import with an automatic safety backup of the
+//      current state first. Owner role only.
+//   4. Settings cards DesktopDataResetCard (clarity pass:
+//      steps, one-liners, never-deleted safety line, "Orders
+//      history only" preset) + DesktopBackupCard +
 //      DesktopMonthClosingCard (render nothing in a normal
 //      browser — window.__TAURI__ exists only in the shell —
 //      and nothing for non-owner roles).
@@ -40,6 +47,8 @@ const resetRouteFile = join(posRepo, "apps", "app", "app", "api", "desktop", "da
 const monthRouteFile = join(posRepo, "apps", "app", "app", "api", "desktop", "month-closing", "route.ts");
 const resetCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopDataResetCard.tsx");
 const monthCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopMonthClosingCard.tsx");
+const backupRouteFile = join(posRepo, "apps", "app", "app", "api", "desktop", "backup", "route.ts");
+const backupCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopBackupCard.tsx");
 
 const RESET_ROUTE = `import { NextResponse } from "next/server";
 import { execFile } from "node:child_process";
@@ -863,7 +872,7 @@ export async function POST(req: Request) {
 const RESET_CARD = `"use client";
 
 // Desktop app only (KKR Desktop POS shell): Data Reset card in
-// Settings — choose WHAT to wipe (orders / stock movements /
+// Settings — choose WHAT to delete (orders / stock movements /
 // demands / attendance / expenses & session money / all) and
 // WHICH dates (one day / date range / everything), preview the
 // exact row counts, then confirm. A full pg_dump backup is
@@ -872,36 +881,62 @@ const RESET_CARD = `"use client";
 // is never deleted. Owner role only; renders nothing in a
 // normal browser. Injected at build time by
 // scripts/patch-data-reset.mjs (kr-desktop-app repo).
+//
+// Clarity pass (owner, Nov 29 2026 — "data reset ka option sy
+// smj ni arahi"): numbered steps, one plain line per category,
+// a visible never-deleted safety line, a one-tap preset for
+// "orders history only — start fresh from #1", and plain-count
+// preview lines. Same safety behaviour as before.
 
 import { useEffect, useState } from "react";
 
-const CATEGORIES: { key: string; label: string }[] = [
-  { key: "orders", label: "Orders (with items, payments, KOTs)" },
-  { key: "stock", label: "Stock movements" },
-  { key: "demands", label: "Demands" },
-  { key: "attendance", label: "Attendance" },
-  { key: "money", label: "Expenses & session money" },
+const CATEGORIES: { key: string; label: string; hint: string }[] = [
+  {
+    key: "orders",
+    label: "Orders",
+    hint: "All bills with their items, payments and KOTs",
+  },
+  {
+    key: "stock",
+    label: "Stock movements",
+    hint: "Stock in/out history (the stock you have now stays)",
+  },
+  {
+    key: "demands",
+    label: "Demands",
+    hint: "Section demands sent to the cashier",
+  },
+  {
+    key: "attendance",
+    label: "Attendance",
+    hint: "Staff attendance records",
+  },
+  {
+    key: "money",
+    label: "Expenses & session money",
+    hint: "Expenses, till money in/out, khata and rider payments",
+  },
 ];
 
 const TABLE_LABELS: Record<string, string> = {
-  orders: "Orders",
-  order_items: "Order items",
-  order_payments: "Payments",
-  order_counters: "Order counters",
-  token_counters: "Token counters",
-  stock_movements: "Stock movements",
-  pool_transactions: "Pool transactions",
-  stock_demands: "Demands",
-  attendance_records: "Attendance records",
-  attendance_punches: "Attendance punches",
-  till_expenses: "Till expenses",
-  till_receipts: "Till receipts",
-  expenses: "Expenses",
-  expense_recurring_drafts: "Expense drafts",
-  khata_entries: "Khata entries",
-  rider_payments: "Rider payments",
-  rider_settlements: "Rider settlements",
-  till_sessions: "Till sessions",
+  orders: "orders",
+  order_items: "order items",
+  order_payments: "payments",
+  order_counters: "order counters",
+  token_counters: "token counters",
+  stock_movements: "stock movements",
+  pool_transactions: "pool transactions",
+  stock_demands: "demands",
+  attendance_records: "attendance records",
+  attendance_punches: "attendance punches",
+  till_expenses: "till expenses",
+  till_receipts: "till receipts",
+  expenses: "expenses",
+  expense_recurring_drafts: "expense drafts",
+  khata_entries: "khata entries",
+  rider_payments: "rider payments",
+  rider_settlements: "rider settlements",
+  till_sessions: "till sessions",
 };
 
 interface PreviewResult {
@@ -942,19 +977,27 @@ export default function DesktopDataResetCard({
   if (!isDesktop || role !== "owner") return null;
 
   const allSelected = selected.length === CATEGORIES.length;
-  const toggle = (key: string) => {
+  const clearPreview = () => {
     setPreview(null);
     setResult(null);
     setConfirmChecked(false);
+  };
+  const toggle = (key: string) => {
+    clearPreview();
     setSelected((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
     );
   };
   const toggleAll = () => {
-    setPreview(null);
-    setResult(null);
-    setConfirmChecked(false);
+    clearPreview();
     setSelected(allSelected ? [] : CATEGORIES.map((c) => c.key));
+  };
+  // One-tap preset (owner, Nov 29 2026): delete only the orders
+  // history, all time — the next bill starts from #1.
+  const ordersOnlyPreset = () => {
+    clearPreview();
+    setSelected(["orders"]);
+    setRangeKind("total");
   };
 
   const payload = (action: string) => ({
@@ -1006,8 +1049,10 @@ export default function DesktopDataResetCard({
       .filter(([, n]) => n > 0)
       .map(([table, n]) => (
         <li key={table} className="flex justify-between gap-4">
-          <span>{TABLE_LABELS[table] || table}</span>
-          <span className="font-semibold text-ink">{n.toLocaleString("en-PK")}</span>
+          <span>
+            {n.toLocaleString("en-PK")} {TABLE_LABELS[table] || table} will
+            be deleted
+          </span>
         </li>
       ));
 
@@ -1020,12 +1065,26 @@ export default function DesktopDataResetCard({
         Data Reset
       </h2>
       <p className="mb-3 text-sm text-muted">
-        Wipe transactional history by category and date. A full backup is
-        taken first — if the backup fails, nothing is deleted. Recipes,
-        menu, items, users and settings are never touched, and closed
-        months are always protected.
+        Delete old history in 4 easy steps:{" "}
+        <span className="font-semibold text-ink">1)</span> Tick what to
+        delete <span className="font-semibold text-ink">2)</span> Pick the
+        period <span className="font-semibold text-ink">3)</span> Press
+        Preview <span className="font-semibold text-ink">4)</span> Confirm —
+        a backup is taken first.
+      </p>
+      <p className="mb-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-sm font-semibold text-emerald-400">
+        Menu items, stock, recipes and users are NEVER deleted.
       </p>
 
+      <button
+        type="button"
+        onClick={ordersOnlyPreset}
+        className="mb-4 w-full rounded-lg border border-line px-4 py-2.5 text-sm font-bold text-ink transition hover:bg-raised"
+      >
+        Orders history only — start fresh from #1
+      </button>
+
+      <p className="mb-2 text-sm font-bold text-ink">1) Tick what to delete</p>
       <div className="space-y-1.5">
         <label className="flex cursor-pointer items-center gap-2 text-sm font-bold text-ink">
           <input
@@ -1039,20 +1098,26 @@ export default function DesktopDataResetCard({
         {CATEGORIES.map((c) => (
           <label
             key={c.key}
-            className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink"
+            className="flex cursor-pointer items-start gap-2 text-sm font-semibold text-ink"
           >
             <input
               type="checkbox"
               checked={selected.includes(c.key)}
               onChange={() => toggle(c.key)}
-              className="h-4 w-4"
+              className="mt-0.5 h-4 w-4"
             />
-            {c.label}
+            <span>
+              {c.label}
+              <span className="block text-xs font-medium text-muted">
+                {c.hint}
+              </span>
+            </span>
           </label>
         ))}
       </div>
 
-      <div className="mt-4 flex flex-wrap items-center gap-4">
+      <p className="mb-2 mt-4 text-sm font-bold text-ink">2) Pick the period</p>
+      <div className="flex flex-wrap items-center gap-4">
         <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
           <input
             type="radio"
@@ -1114,7 +1179,8 @@ export default function DesktopDataResetCard({
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap gap-2">
+      <p className="mb-2 mt-4 text-sm font-bold text-ink">3) Press Preview</p>
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
           onClick={() => void call("preview")}
@@ -1128,7 +1194,7 @@ export default function DesktopDataResetCard({
       {preview && (
         <div className="mt-4 rounded-lg border border-line bg-panel p-4">
           <p className="mb-2 text-sm font-bold text-ink">
-            This will delete {preview.totalRows.toLocaleString("en-PK")} rows:
+            4) Confirm — these will be deleted:
           </p>
           <ul className="space-y-1 text-sm text-muted">
             {countRows(preview.counts)}
@@ -1166,7 +1232,16 @@ export default function DesktopDataResetCard({
             Reset done. Backup saved: {result.backupFile}
           </p>
           <ul className="space-y-1 text-sm text-muted">
-            {countRows(result.deleted)}
+            {Object.entries(result.deleted)
+              .filter(([, n]) => n > 0)
+              .map(([table, n]) => (
+                <li key={table} className="flex justify-between gap-4">
+                  <span>
+                    {n.toLocaleString("en-PK")} {TABLE_LABELS[table] || table}{" "}
+                    deleted
+                  </span>
+                </li>
+              ))}
           </ul>
           {result.protectedMonths.length > 0 && (
             <p className="mt-2 text-sm font-semibold text-amber-400">
@@ -1436,13 +1511,963 @@ export default function DesktopMonthClosingCard({
 }
 `;
 
+const BACKUP_ROUTE = `import { NextResponse } from "next/server";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { withTenant } from "@asantech/db";
+import {
+  audit,
+  badRequest,
+  readJson,
+  requireRole,
+  requireSession,
+  unauthorized,
+} from "@/lib/api";
+
+export const dynamic = "force-dynamic";
+
+// Desktop-only Backup + Import (KKR Desktop POS shell; owner,
+// Nov 29 2026): "backup bananay ka b option or wohi backup
+// import ka b... per month ka b backup or all time ka b backup
+// banany ka option ho".
+//
+// GET  -> list backup files in DESKTOP_BACKUP_DIR.
+// POST { action: "create", scope: "full" }
+// POST { action: "create", scope: "month", month: "YYYY-MM" }
+// POST { action: "restore", file: "<name>", confirm: true }
+//
+// Safety contract:
+//   * Owner role only (API + UI).
+//   * Before ANY restore, the CURRENT state is backed up first
+//     (full pg_dump, kkr-backup-before-restore-*); if that
+//     backup fails the restore does NOT run.
+//   * Full backup = pg_dump custom format; full restore =
+//     pg_restore --clean --if-exists --single-transaction (a
+//     failure rolls the whole restore back).
+//   * Month backup = that month's transactional rows (the Data
+//     Reset categories + their order/demand children) as
+//     INSERT ... ON CONFLICT DO NOTHING SQL; import re-inserts
+//     them (rows already present are kept). Master data is
+//     never in a month backup and never touched by an import.
+//   * Every create/restore is logged (data_reset_log + audit).
+// Injected at build time by scripts/patch-data-reset.mjs
+// (kr-desktop-app repo). Live never carries this route.
+
+const execFileAsync = promisify(execFile);
+const TZ = "Asia/Karachi";
+const FULL_PREFIX = "kkr-backup-full-";
+const MONTH_PREFIX = "kkr-backup-month-";
+const BEFORE_PREFIX = "kkr-backup-before-restore-";
+const RESET_PREFIX = "kkr-desktop-reset-";
+const MONTH_RE = /^\\d{4}-\\d{2}$/;
+const FILE_RE =
+  /^(kkr-backup-full-|kkr-backup-month-\\d{4}-\\d{2}-|kkr-backup-before-restore-|kkr-desktop-reset-)[A-Za-z0-9._-]+\\.(dump|sql)$/;
+
+type Client = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+
+const KARACHI = (col: string) => "(" + col + " AT TIME ZONE '" + TZ + "')::date";
+const IN_MONTH = (expr: string) =>
+  expr + " >= $1::date AND " + expr + " < $2::date";
+const ORDERS_IN_MONTH =
+  "SELECT id FROM orders WHERE " + IN_MONTH("trading_day");
+const DEMANDS_IN_MONTH =
+  "SELECT id FROM stock_demands WHERE " + IN_MONTH(KARACHI("created_at"));
+const EXPENSES_IN_MONTH =
+  "SELECT id FROM expenses WHERE " + IN_MONTH("expense_date");
+
+// One month's transactional rows, parents first so an import
+// never trips a foreign key. The same categories Data Reset
+// knows, plus every order/demand child that cascades with them
+// (a restored order is never hollow). Master data (menu,
+// recipes, users, customers, tables, pool structure) is never
+// exported — it is never deleted either.
+interface MonthSpec {
+  table: string;
+  where: string;
+  orderBy?: string;
+}
+const MONTH_TABLES: MonthSpec[] = [
+  {
+    table: "till_sessions",
+    where:
+      IN_MONTH(KARACHI("opened_at")) +
+      " OR id IN (SELECT till_session_id FROM orders WHERE " +
+      IN_MONTH("trading_day") +
+      " AND till_session_id IS NOT NULL)" +
+      " OR id IN (SELECT till_session_id FROM khata_entries WHERE " +
+      IN_MONTH(KARACHI("created_at")) +
+      " AND till_session_id IS NOT NULL)" +
+      " OR id IN (SELECT till_session_id FROM rider_payments WHERE " +
+      IN_MONTH("trading_day") +
+      " AND till_session_id IS NOT NULL)" +
+      " OR id IN (SELECT till_session_id FROM expenses WHERE " +
+      IN_MONTH("expense_date") +
+      " AND till_session_id IS NOT NULL)" +
+      " OR id IN (SELECT till_session_id FROM item_cancellations WHERE order_id IN (" +
+      ORDERS_IN_MONTH +
+      ") AND till_session_id IS NOT NULL)",
+  },
+  {
+    table: "expenses",
+    where:
+      IN_MONTH("expense_date") +
+      " OR id IN (SELECT expense_id FROM till_expenses WHERE " +
+      IN_MONTH(KARACHI("created_at")) +
+      " AND expense_id IS NOT NULL)",
+  },
+  {
+    table: "expense_recurring_drafts",
+    where: "expense_id IN (" + EXPENSES_IN_MONTH + ")",
+  },
+  {
+    table: "till_expenses",
+    where: IN_MONTH(KARACHI("created_at")),
+    orderBy: "created_at, id",
+  },
+  {
+    table: "till_receipts",
+    where: IN_MONTH(KARACHI("created_at")),
+    orderBy: "created_at, id",
+  },
+  { table: "orders", where: IN_MONTH("trading_day") },
+  { table: "order_voids", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "order_items", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "order_payments", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "kot_tickets", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  {
+    table: "kot_ticket_items",
+    where:
+      "ticket_id IN (SELECT id FROM kot_tickets WHERE order_id IN (" +
+      ORDERS_IN_MONTH +
+      "))",
+  },
+  { table: "order_item_refunds", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "order_other_cogs", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "order_void_requests", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "item_cancellations", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "campaign_redemptions", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "coupon_redemptions", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "delivery_assignments", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "rider_refund_adjustments", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "slip_prints", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "staff_self_order_settlements", where: "order_id IN (" + ORDERS_IN_MONTH + ")" },
+  { table: "reusable_dishes", where: "source_order_id IN (" + ORDERS_IN_MONTH + ")" },
+  {
+    table: "stock_demands",
+    where: IN_MONTH(KARACHI("created_at")),
+    orderBy: "created_at, id",
+  },
+  { table: "stock_demand_lines", where: "demand_id IN (" + DEMANDS_IN_MONTH + ")" },
+  { table: "stock_movements", where: IN_MONTH(KARACHI("created_at")) },
+  { table: "pool_transactions", where: IN_MONTH(KARACHI("created_at")) },
+  { table: "khata_entries", where: IN_MONTH(KARACHI("created_at")) },
+  { table: "rider_payments", where: IN_MONTH("trading_day") },
+  { table: "rider_settlements", where: IN_MONTH("trading_day") },
+  { table: "attendance_records", where: IN_MONTH("work_date") },
+  { table: "attendance_punches", where: IN_MONTH("work_date") },
+  { table: "order_counters", where: IN_MONTH("trading_day") },
+  { table: "token_counters", where: IN_MONTH("trading_day") },
+];
+
+function monthBounds(month: string): { start: string; end: string } {
+  const parts = month.split("-").map(Number);
+  const end = new Date(Date.UTC(parts[0], parts[1], 1))
+    .toISOString()
+    .slice(0, 10);
+  return { start: month + "-01", end };
+}
+
+function stamp(): string {
+  return new Date()
+    .toISOString()
+    .replace(/[:.]/g, "-")
+    .replace("T", "_")
+    .replace("Z", "");
+}
+
+function backupDir(): string {
+  return process.env.DESKTOP_BACKUP_DIR || path.join(process.cwd(), "backups");
+}
+
+function resolvePgBin(name: string): string {
+  const exe = process.platform === "win32" ? name + ".exe" : name;
+  const candidates: string[] = [];
+  if (process.env.DESKTOP_PG_BIN) {
+    candidates.push(path.join(process.env.DESKTOP_PG_BIN, exe));
+  }
+  candidates.push(
+    path.join(process.cwd(), "..", "..", "..", "postgres", "bin", exe),
+  );
+  candidates.push(exe);
+  for (const c of candidates) {
+    if (c === exe || existsSync(c)) return c;
+  }
+  return exe;
+}
+
+function dbConn(): { host: string; port: string; user: string; db: string; password: string } {
+  const rawUrl = process.env.DATABASE_URL || process.env.DATABASE_URL_APP;
+  if (!rawUrl) throw new Error("database URL is not configured");
+  const url = new URL(rawUrl);
+  return {
+    host: url.hostname,
+    port: url.port || "5432",
+    user: decodeURIComponent(url.username),
+    db: url.pathname.replace(/^\\//, ""),
+    password: decodeURIComponent(url.password),
+  };
+}
+
+async function pruneBackups(prefix: string, keep: number): Promise<void> {
+  const dir = backupDir();
+  const files = (await readdir(dir))
+    .filter((f) => f.startsWith(prefix))
+    .sort();
+  const excess = files.slice(0, Math.max(0, files.length - keep));
+  for (const f of excess) {
+    await rm(path.join(dir, f), { force: true });
+  }
+}
+
+async function runPgDump(prefix: string): Promise<string> {
+  const dir = backupDir();
+  await mkdir(dir, { recursive: true });
+  const file = path.join(dir, prefix + stamp() + ".dump");
+  const c = dbConn();
+  await execFileAsync(
+    resolvePgBin("pg_dump"),
+    ["-h", c.host, "-p", c.port, "-U", c.user, "-d", c.db, "-F", "c", "-f", file],
+    {
+      env: { ...process.env, PGPASSWORD: c.password },
+      timeout: 300_000,
+    },
+  );
+  const st = await stat(file);
+  if (!st.size) throw new Error("backup file came out empty");
+  return path.basename(file);
+}
+
+interface ColumnInfo {
+  name: string;
+  udt: string;
+}
+
+async function tableColumns(client: Client, table: string): Promise<ColumnInfo[]> {
+  const res = await client.query(
+    "SELECT column_name, udt_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 ORDER BY ordinal_position",
+    [table],
+  );
+  return res.rows.map((r) => ({
+    name: String(r.column_name),
+    udt: String(r.udt_name),
+  }));
+}
+
+function sqlLiteral(v: unknown, udt: string): string {
+  if (v === null || v === undefined) return "NULL";
+  // A jsonb/json column always serializes as JSON — its value
+  // may itself be a JSON array, which must NOT become a
+  // Postgres ARRAY[...] literal.
+  if (udt === "jsonb" || udt === "json") {
+    return "'" + JSON.stringify(v).replace(/'/g, "''") + "'::jsonb";
+  }
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  if (typeof v === "number") return String(v);
+  if (v instanceof Date) return "'" + v.toISOString() + "'";
+  if (Array.isArray(v)) {
+    const base = udt.startsWith("_") ? udt.slice(1) : udt;
+    if (v.length === 0) return "ARRAY[]::" + base + "[]";
+    return (
+      "ARRAY[" +
+      v.map((x) => sqlLiteral(x, base)).join(", ") +
+      "]::" +
+      base +
+      "[]"
+    );
+  }
+  if (typeof v === "object") {
+    return "'" + JSON.stringify(v).replace(/'/g, "''") + "'::jsonb";
+  }
+  return "'" + String(v).replace(/'/g, "''") + "'";
+}
+
+async function exportMonth(
+  client: Client,
+  tenantId: string,
+  month: string,
+): Promise<{ file: string; counts: Record<string, number> }> {
+  const { start, end } = monthBounds(month);
+  const lines: string[] = [];
+  const counts: Record<string, number> = {};
+  // Demand source links: a demand whose source demand is not in
+  // this backup keeps the demand but drops the link (the source
+  // lives in another month's backup / the live data).
+  let demandIds: Set<string> | null = null;
+  for (const spec of MONTH_TABLES) {
+    const cols = await tableColumns(client, spec.table);
+    const colList = cols.map((c) => '"' + c.name + '"').join(", ");
+    const sql =
+      "SELECT " +
+      colList +
+      " FROM " +
+      spec.table +
+      " WHERE " +
+      spec.where +
+      (spec.orderBy ? " ORDER BY " + spec.orderBy : "");
+    const res = await client.query(sql, [start, end]);
+    counts[spec.table] = res.rows.length;
+    if (spec.table === "stock_demands") {
+      demandIds = new Set(res.rows.map((r) => String(r.id)));
+    }
+    for (const row of res.rows) {
+      const vals = cols.map((c) => {
+        let v = row[c.name];
+        if (
+          spec.table === "stock_demands" &&
+          c.name === "source_demand_id" &&
+          v != null &&
+          demandIds &&
+          !demandIds.has(String(v))
+        ) {
+          v = null;
+        }
+        return sqlLiteral(v, c.udt);
+      });
+      lines.push(
+        "INSERT INTO " +
+          spec.table +
+          " (" +
+          colList +
+          ") VALUES (" +
+          vals.join(", ") +
+          ") ON CONFLICT DO NOTHING;",
+      );
+    }
+  }
+  const dir = backupDir();
+  await mkdir(dir, { recursive: true });
+  const name = MONTH_PREFIX + month + "-" + stamp() + ".sql";
+  const header =
+    "-- KKR Desktop POS month backup\\n" +
+    "-- kind: kkr-month-backup\\n" +
+    "-- month: " +
+    month +
+    "\\n" +
+    "-- tenant: " +
+    tenantId +
+    "\\n" +
+    "-- created: " +
+    new Date().toISOString() +
+    "\\n" +
+    "-- tables: " +
+    Object.entries(counts)
+      .map(([t, n]) => t + "=" + n)
+      .join(", ") +
+    "\\n";
+  await writeFile(path.join(dir, name), header + lines.join("\\n") + "\\n");
+  return { file: name, counts };
+}
+
+interface BackupEntry {
+  file: string;
+  scope: string;
+  month: string | null;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+async function listBackups(): Promise<BackupEntry[]> {
+  const dir = backupDir();
+  await mkdir(dir, { recursive: true });
+  const names = (await readdir(dir)).filter((f) => FILE_RE.test(f));
+  const out: BackupEntry[] = [];
+  for (const f of names) {
+    const st = await stat(path.join(dir, f));
+    let scope = "full";
+    let month: string | null = null;
+    if (f.startsWith(MONTH_PREFIX)) {
+      scope = "month";
+      month = f.slice(MONTH_PREFIX.length, MONTH_PREFIX.length + 7);
+    } else if (f.startsWith(BEFORE_PREFIX)) {
+      scope = "before-restore";
+    } else if (f.startsWith(RESET_PREFIX)) {
+      scope = "reset";
+    }
+    out.push({
+      file: f,
+      scope,
+      month,
+      sizeBytes: st.size,
+      createdAt: st.mtime.toISOString(),
+    });
+  }
+  out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  return out;
+}
+
+function safeBackupPath(file: string): string | null {
+  if (!FILE_RE.test(file) || path.basename(file) !== file) return null;
+  const dir = backupDir();
+  const full = path.join(dir, file);
+  if (!full.startsWith(dir)) return null;
+  return full;
+}
+
+async function logBackup(
+  client: Client,
+  session: { tenantId: string; userId: string },
+  entry: {
+    kind: string;
+    month: string | null;
+    file: string;
+    counts: Record<string, number>;
+    autoBackup: string | null;
+  },
+): Promise<void> {
+  // Best-effort: restoring a pre-902 dump removes this table.
+  try {
+    const nameRes = await client.query(
+      "SELECT full_name FROM users WHERE id = $1",
+      [session.userId],
+    );
+    const actorName =
+      nameRes.rows[0]?.full_name != null
+        ? String(nameRes.rows[0].full_name)
+        : null;
+    const b = entry.month ? monthBounds(entry.month) : null;
+    await client.query(
+      "INSERT INTO data_reset_log (tenant_id, actor_user_id, actor_name, categories, range_kind, range_from, range_to, deleted_counts, backup_file, protected_months) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+      [
+        session.tenantId,
+        session.userId,
+        actorName,
+        [entry.kind.startsWith("restore") ? "restore" : "backup"],
+        entry.kind,
+        b ? b.start : null,
+        b ? b.end : null,
+        JSON.stringify({ file: entry.file, counts: entry.counts }),
+        entry.autoBackup || entry.file,
+        [],
+      ],
+    );
+  } catch {
+    // The backup/restore itself already succeeded.
+  }
+}
+
+export async function GET() {
+  const session = await requireSession();
+  if (!session) return unauthorized();
+  const denied = await requireRole(session, ["owner"]);
+  if (denied) return denied;
+  const backups = await listBackups();
+  return NextResponse.json({ ok: true, backups });
+}
+
+export async function POST(req: Request) {
+  const session = await requireSession();
+  if (!session) return unauthorized();
+  const denied = await requireRole(session, ["owner"]);
+  if (denied) return denied;
+
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
+  const action = body.action;
+
+  if (action === "create") {
+    const scope = body.scope;
+    if (scope === "full") {
+      let file: string;
+      try {
+        file = await runPgDump(FULL_PREFIX);
+        await pruneBackups(FULL_PREFIX, 7);
+      } catch (e) {
+        return NextResponse.json(
+          {
+            error:
+              "Backup failed: " + (e instanceof Error ? e.message : String(e)),
+            code: "BACKUP_FAILED",
+          },
+          { status: 500 },
+        );
+      }
+      await withTenant(session.tenantId, async (client) => {
+        const c = client as unknown as Client;
+        await logBackup(c, session, {
+          kind: "backup_full",
+          month: null,
+          file,
+          counts: {},
+          autoBackup: null,
+        });
+        await audit(client, session, "desktop.backup_create", "tenant", session.tenantId, {
+          scope: "full",
+          file,
+        });
+      });
+      return NextResponse.json({ ok: true, file, scope: "full" });
+    }
+    if (scope === "month") {
+      const month = typeof body.month === "string" ? body.month : "";
+      if (!MONTH_RE.test(month)) return badRequest("Pick a month (YYYY-MM)");
+      const out = await withTenant(session.tenantId, async (client) => {
+        const c = client as unknown as Client;
+        const exp = await exportMonth(c, session.tenantId, month);
+        await pruneBackups(MONTH_PREFIX, 12);
+        await logBackup(c, session, {
+          kind: "backup_month",
+          month,
+          file: exp.file,
+          counts: exp.counts,
+          autoBackup: null,
+        });
+        await audit(client, session, "desktop.backup_create", "tenant", session.tenantId, {
+          scope: "month",
+          month,
+          file: exp.file,
+          counts: exp.counts,
+        });
+        return exp;
+      });
+      return NextResponse.json({ ok: true, file: out.file, scope: "month", month, counts: out.counts });
+    }
+    return badRequest("scope must be full or month");
+  }
+
+  if (action === "restore") {
+    const file = typeof body.file === "string" ? body.file : "";
+    if (body.confirm !== true) {
+      return badRequest("Restore needs confirm: true — nothing was changed.");
+    }
+    const full = safeBackupPath(file);
+    if (!full || !existsSync(full)) {
+      return badRequest("That backup file was not found.");
+    }
+    const isMonth = file.startsWith(MONTH_PREFIX);
+    // Safety: back up the CURRENT state first. If it fails, the
+    // restore does NOT run.
+    let autoBackup: string;
+    try {
+      autoBackup = await runPgDump(BEFORE_PREFIX);
+      await pruneBackups(BEFORE_PREFIX, 7);
+    } catch (e) {
+      return NextResponse.json(
+        {
+          error:
+            "Safety backup failed, so the restore was NOT run: " +
+            (e instanceof Error ? e.message : String(e)),
+          code: "BACKUP_FAILED",
+        },
+        { status: 500 },
+      );
+    }
+    const c = dbConn();
+    let inserted = 0;
+    try {
+      if (isMonth) {
+        const { stdout } = await execFileAsync(
+          resolvePgBin("psql"),
+          [
+            "-w",
+            "-h",
+            c.host,
+            "-p",
+            c.port,
+            "-U",
+            c.user,
+            "-d",
+            c.db,
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-1",
+            "-f",
+            full,
+          ],
+          {
+            env: { ...process.env, PGPASSWORD: c.password },
+            timeout: 300_000,
+            maxBuffer: 64 * 1024 * 1024,
+          },
+        );
+        for (const m of stdout.matchAll(/INSERT 0 (\\d+)/g)) {
+          inserted += Number(m[1]);
+        }
+      } else {
+        await execFileAsync(
+          resolvePgBin("pg_restore"),
+          [
+            "--clean",
+            "--if-exists",
+            "--single-transaction",
+            "--no-owner",
+            "-h",
+            c.host,
+            "-p",
+            c.port,
+            "-U",
+            c.user,
+            "-d",
+            c.db,
+            full,
+          ],
+          {
+            env: { ...process.env, PGPASSWORD: c.password },
+            timeout: 300_000,
+          },
+        );
+      }
+    } catch (e) {
+      const err = e as { stderr?: string; message?: string };
+      return NextResponse.json(
+        {
+          error:
+            "Restore failed — your data was not changed (safety backup kept: " +
+            autoBackup +
+            "): " +
+            String(err.stderr || err.message || e).slice(0, 400),
+          code: "RESTORE_FAILED",
+          autoBackup,
+        },
+        { status: 500 },
+      );
+    }
+    const month = isMonth
+      ? file.slice(MONTH_PREFIX.length, MONTH_PREFIX.length + 7)
+      : null;
+    await withTenant(session.tenantId, async (client) => {
+      const cc = client as unknown as Client;
+      await logBackup(cc, session, {
+        kind: isMonth ? "restore_month" : "restore_full",
+        month,
+        file,
+        counts: isMonth ? { inserted } : {},
+        autoBackup,
+      });
+      await audit(client, session, "desktop.backup_restore", "tenant", session.tenantId, {
+        scope: isMonth ? "month" : "full",
+        month,
+        file,
+        autoBackup,
+        inserted: isMonth ? inserted : undefined,
+      });
+    });
+    return NextResponse.json({
+      ok: true,
+      file,
+      scope: isMonth ? "month" : "full",
+      month,
+      inserted: isMonth ? inserted : undefined,
+      autoBackup,
+    });
+  }
+
+  return badRequest("action must be create or restore");
+}
+`;
+
+const BACKUP_CARD = `"use client";
+
+// Desktop app only (KKR Desktop POS shell): Backup + Import
+// card in Settings (owner, Nov 29 2026) — make a backup (all
+// time, or one month), see every backup with its date + size,
+// and import/restore any of them. Before any restore the app
+// automatically backs up the current data first. Owner role
+// only; renders nothing in a normal browser. Injected at
+// build time by scripts/patch-data-reset.mjs (kr-desktop-app
+// repo).
+
+import { useCallback, useEffect, useState } from "react";
+
+interface BackupEntry {
+  file: string;
+  scope: string;
+  month: string | null;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+function scopeLabel(b: BackupEntry): string {
+  if (b.scope === "month") return "One month" + (b.month ? " (" + b.month + ")" : "");
+  if (b.scope === "before-restore") return "Safety backup (before a restore)";
+  if (b.scope === "reset") return "Safety backup (before a reset)";
+  return "All time (full)";
+}
+
+function sizeLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+  return bytes + " B";
+}
+
+export default function DesktopBackupCard({ role }: { role: string | null }) {
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [scope, setScope] = useState<"full" | "month">("full");
+  const [month, setMonth] = useState("");
+  const [backups, setBackups] = useState<BackupEntry[] | null>(null);
+  const [confirming, setConfirming] = useState("");
+  const [confirmChecked, setConfirmChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch("/api/desktop/backup");
+      const data = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!res.ok) {
+        setMsg(String(data.error || "Could not load backups."));
+        return;
+      }
+      setBackups((data.backups as BackupEntry[]) || []);
+    } catch {
+      setMsg("Could not reach the till server. Please try again.");
+    }
+  }, []);
+
+  useEffect(() => {
+    const desktop = Boolean(
+      (window as unknown as { __TAURI__?: unknown }).__TAURI__,
+    );
+    setIsDesktop(desktop);
+    if (desktop && role === "owner") void load();
+  }, [load, role]);
+
+  if (!isDesktop || role !== "owner") return null;
+
+  const post = async (payload: Record<string, unknown>) => {
+    const res = await fetch("/api/desktop/backup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    if (!res.ok) {
+      throw new Error(String(data.error || "Something went wrong. Please try again."));
+    }
+    return data;
+  };
+
+  const create = async () => {
+    if (busy) return;
+    setBusy(true);
+    setMsg("");
+    setOkMsg("");
+    try {
+      const data = await post(
+        scope === "full"
+          ? { action: "create", scope: "full" }
+          : { action: "create", scope: "month", month },
+      );
+      setOkMsg("Backup made: " + String(data.file || ""));
+      await load();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Could not make the backup.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restore = async (file: string) => {
+    if (busy) return;
+    setBusy(true);
+    setMsg("");
+    setOkMsg("");
+    try {
+      const data = await post({ action: "restore", file, confirm: true });
+      const inserted =
+        typeof data.inserted === "number"
+          ? " " + data.inserted.toLocaleString("en-PK") + " rows brought back."
+          : "";
+      setOkMsg(
+        "Restored from " +
+          file +
+          "." +
+          inserted +
+          " (Safety backup of the previous data: " +
+          String(data.autoBackup || "") +
+          ")",
+      );
+      setConfirming("");
+      setConfirmChecked(false);
+      await load();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : "Could not restore the backup.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section
+      id="desktop-backup"
+      className="panel-sheen rounded-2xl border border-line bg-gradient-to-b from-raised/45 via-panel/95 to-panel p-5 shadow-xl"
+    >
+      <h2 className="mb-1 text-[15px] font-semibold tracking-tight text-ink">
+        Backup
+      </h2>
+      <p className="mb-3 text-sm text-muted">
+        Make a safety copy of your data, and bring it back any time. Before
+        any restore, the app first backs up the current data automatically.
+      </p>
+
+      <p className="mb-2 text-sm font-bold text-ink">Make a backup</p>
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
+          <input
+            type="radio"
+            name="desktop-backup-scope"
+            checked={scope === "full"}
+            onChange={() => setScope("full")}
+            className="h-4 w-4"
+          />
+          All time (full)
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
+          <input
+            type="radio"
+            name="desktop-backup-scope"
+            checked={scope === "month"}
+            onChange={() => setScope("month")}
+            className="h-4 w-4"
+          />
+          One month
+        </label>
+        {scope === "month" && (
+          <input
+            type="month"
+            value={month}
+            onChange={(e) => setMonth(e.target.value)}
+            aria-label="Month to back up"
+            className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+          />
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => void create()}
+        disabled={busy || (scope === "month" && !month)}
+        className="mt-3 rounded-lg bg-(--desi-accent) px-5 py-2.5 text-sm font-semibold text-(--desi-on-accent) transition hover:bg-(--desi-accent-hover) disabled:opacity-50"
+      >
+        Make backup
+      </button>
+
+      <p className="mb-2 mt-5 text-sm font-bold text-ink">Your backups</p>
+      {backups === null && !msg && (
+        <p className="text-sm text-muted">Loading…</p>
+      )}
+      {backups !== null && backups.length === 0 && (
+        <p className="text-sm text-muted">No backups yet. Make one above.</p>
+      )}
+      <div className="space-y-2">
+        {(backups || []).map((b) => (
+          <div
+            key={b.file}
+            className="rounded-lg border border-line bg-panel p-3"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-ink">{scopeLabel(b)}</span>
+              <span className="text-xs text-faint">
+                {new Date(b.createdAt).toLocaleString("en-PK")} ·{" "}
+                {sizeLabel(b.sizeBytes)}
+              </span>
+              <span className="ml-auto">
+                {confirming === b.file ? null : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirming(b.file);
+                      setConfirmChecked(false);
+                    }}
+                    disabled={busy}
+                    className="rounded-lg border border-line px-3 py-1.5 text-xs font-bold text-ink transition hover:bg-raised disabled:opacity-50"
+                  >
+                    {b.scope === "month" ? "Import" : "Restore"}
+                  </button>
+                )}
+              </span>
+            </div>
+            <p className="mt-1 break-all text-xs text-faint">{b.file}</p>
+            {confirming === b.file && (
+              <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+                <p className="text-sm font-semibold text-amber-400">
+                  {b.scope === "month"
+                    ? "This brings back that month's orders, payments, stock movements, demands, attendance and expenses. Rows already here are kept — nothing is deleted. Menu, stock and recipes are not touched."
+                    : "This replaces ALL current data with this backup (data and structure from backup time). Your current data is backed up first automatically, so you can come back."}
+                </p>
+                <label className="mt-2 flex cursor-pointer items-start gap-2 text-sm font-semibold text-ink">
+                  <input
+                    type="checkbox"
+                    checked={confirmChecked}
+                    onChange={(e) => setConfirmChecked(e.target.checked)}
+                    className="mt-0.5 h-4 w-4"
+                  />
+                  I understand. Back up my current data first, then{" "}
+                  {b.scope === "month" ? "import" : "restore"} this backup.
+                </label>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void restore(b.file)}
+                    disabled={busy || !confirmChecked}
+                    className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+                  >
+                    {b.scope === "month" ? "Import now" : "Restore now"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirming("")}
+                    disabled={busy}
+                    className="rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink transition hover:bg-raised disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {okMsg && (
+        <p className="mt-3 text-sm font-medium text-emerald-400">{okMsg}</p>
+      )}
+      {msg && <p className="mt-3 text-sm font-medium text-red-400">{msg}</p>}
+    </section>
+  );
+}
+`;
+
 const SETTINGS_IMPORT_ANCHOR = `import DesktopSyncCard from "./DesktopSyncCard";`;
 const SETTINGS_IMPORT_NEW = `import DesktopSyncCard from "./DesktopSyncCard";
 import DesktopDataResetCard from "./DesktopDataResetCard";
+import DesktopBackupCard from "./DesktopBackupCard";
 import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
 const SETTINGS_USE_ANCHOR = `      <DesktopSyncCard />`;
 const SETTINGS_USE_NEW = `      <DesktopSyncCard />
       <DesktopDataResetCard role={role} />
+      <DesktopBackupCard role={role} />
+      <DesktopMonthClosingCard role={role} />`;
+// Incremental wiring for a tree patched by the earlier version
+// of this script (backup card added Nov 29 2026).
+const BACKUP_IMPORT_ANCHOR = `import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
+const BACKUP_IMPORT_NEW = `import DesktopBackupCard from "./DesktopBackupCard";
+import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
+const BACKUP_USE_ANCHOR = `      <DesktopMonthClosingCard role={role} />`;
+const BACKUP_USE_NEW = `      <DesktopBackupCard role={role} />
       <DesktopMonthClosingCard role={role} />`;
 
 function read(file) {
@@ -1467,13 +2492,30 @@ function fileDone(file, marker) {
 let settings = read(settingsFile);
 
 const settingsDone = settings.includes("DesktopDataResetCard");
+const backupSettingsDone = settings.includes("DesktopBackupCard");
 const resetRouteDone = fileDone(resetRouteFile, "desktop.data_reset");
 const monthRouteDone = fileDone(monthRouteFile, "desktop.month_close");
 const resetCardDone = fileDone(resetCardFile, "desktop-data-reset");
+// Clarity pass (owner, Nov 29 2026): the reset card was rewritten
+// (steps + preset). An older card from this script is ours —
+// overwrite it with the clear version.
+const resetCardCurrent = fileDone(resetCardFile, "Orders history only");
 const monthCardDone = fileDone(monthCardFile, "desktop-month-closing");
+const backupRouteDone = fileDone(backupRouteFile, "desktop.backup_create");
+const backupCardDone = fileDone(backupCardFile, "desktop-backup");
 
-if (settingsDone && resetRouteDone && monthRouteDone && resetCardDone && monthCardDone) {
-  console.log("Data reset + month closing patches already present — skipped.");
+if (
+  settingsDone &&
+  backupSettingsDone &&
+  resetRouteDone &&
+  monthRouteDone &&
+  resetCardDone &&
+  resetCardCurrent &&
+  monthCardDone &&
+  backupRouteDone &&
+  backupCardDone
+) {
+  console.log("Data reset + month closing + backup patches already present — skipped.");
   process.exit(0);
 }
 for (const [file, done, label] of [
@@ -1481,6 +2523,8 @@ for (const [file, done, label] of [
   [monthRouteFile, monthRouteDone, "month-closing route"],
   [resetCardFile, resetCardDone, "data reset card"],
   [monthCardFile, monthCardDone, "month closing card"],
+  [backupRouteFile, backupRouteDone, "backup route"],
+  [backupCardFile, backupCardDone, "backup card"],
 ]) {
   if (existsSync(file) && !done) {
     console.error(
@@ -1504,13 +2548,31 @@ if (!settingsDone) {
       process.exit(1);
     }
   }
+} else if (!backupSettingsDone) {
+  for (const [name, anchor] of [
+    ["Backup import anchor", BACKUP_IMPORT_ANCHOR],
+    ["Backup usage anchor", BACKUP_USE_ANCHOR],
+  ]) {
+    const n = count(settings, anchor);
+    if (n !== 1) {
+      console.error(
+        `PATCH FAILED: expected exactly 1 match of the ${name}, found ${n}. Upstream changed — review manually.`,
+      );
+      process.exit(1);
+    }
+  }
 }
 
 if (!settingsDone) {
   settings = settings.replace(SETTINGS_IMPORT_ANCHOR, SETTINGS_IMPORT_NEW);
   settings = settings.replace(SETTINGS_USE_ANCHOR, SETTINGS_USE_NEW);
   writeFileSync(settingsFile, settings);
-  console.log("Data reset + month closing cards wired into Settings page.");
+  console.log("Data reset + backup + month closing cards wired into Settings page.");
+} else if (!backupSettingsDone) {
+  settings = settings.replace(BACKUP_IMPORT_ANCHOR, BACKUP_IMPORT_NEW);
+  settings = settings.replace(BACKUP_USE_ANCHOR, BACKUP_USE_NEW);
+  writeFileSync(settingsFile, settings);
+  console.log("Backup card wired into Settings page.");
 }
 if (!resetRouteDone) {
   mkdirSync(dirname(resetRouteFile), { recursive: true });
@@ -1522,7 +2584,12 @@ if (!monthRouteDone) {
   writeFileSync(monthRouteFile, MONTH_ROUTE);
   console.log("Month closing API route written.");
 }
-if (!resetCardDone) {
+if (!backupRouteDone) {
+  mkdirSync(dirname(backupRouteFile), { recursive: true });
+  writeFileSync(backupRouteFile, BACKUP_ROUTE);
+  console.log("Backup API route written.");
+}
+if (!resetCardDone || !resetCardCurrent) {
   writeFileSync(resetCardFile, RESET_CARD);
   console.log("DesktopDataResetCard.tsx written.");
 }
@@ -1530,4 +2597,8 @@ if (!monthCardDone) {
   writeFileSync(monthCardFile, MONTH_CARD);
   console.log("DesktopMonthClosingCard.tsx written.");
 }
-console.log("Data reset + month closing patches done.");
+if (!backupCardDone) {
+  writeFileSync(backupCardFile, BACKUP_CARD);
+  console.log("DesktopBackupCard.tsx written.");
+}
+console.log("Data reset + month closing + backup patches done.");

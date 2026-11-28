@@ -159,6 +159,10 @@ node scripts\patch-classic-entry.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-allow-price-change.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-order-popups.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-walking-customer.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------

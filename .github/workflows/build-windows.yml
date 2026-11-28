@@ -250,11 +250,31 @@ jobs:
       # Desktop-only Allow Price Change flag (owner, Nov 29):
       # plumbs menu_items.allow_price_change (db-init/902)
       # through the item API + edit screen; the Classic grid
-      # Rate cell (patch_entry) gates on it. Runs last.
+      # Rate cell (patch_entry) gates on it.
       - name: Patch POS Allow Price Change flag for desktop
         id: patch_price
         run: |
           node scripts/patch-allow-price-change.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-price.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only order popups (owner, Nov 29): ONE Saved
+      # Orders popup + ONE table picker for Classic + Cards,
+      # Up/Down selection, category chips, wide popups, Refund
+      # button on paid cards, Cards Alt popup shortcuts.
+      # (Anchors on every earlier patch's output.)
+      - name: Patch POS order popups for desktop
+        id: patch_popups
+        run: |
+          node scripts/patch-order-popups.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-popups.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only Walking Customer default (owner, Nov 29):
+      # a new bill's customer name reads "Walking Customer".
+      # Runs last.
+      - name: Patch POS Walking Customer default for desktop
+        id: patch_walking
+        run: |
+          node scripts/patch-walking-customer.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-walking.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -648,6 +668,21 @@ jobs:
                 $monthHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-month-closing" -List | Select-Object -First 1
                 if (-not $monthHit) { throw "month closing patch missing from bundle (desktop-month-closing not found)" }
                 Write-Output "SMOKE MONTH CLOSING OK"
+                # Backup + Import (owner, Nov 29): the Settings
+                # card must be in the client bundle.
+                $backupHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-backup" -List | Select-Object -First 1
+                if (-not $backupHit) { throw "backup patch missing from bundle (desktop-backup not found)" }
+                Write-Output "SMOKE BACKUP OK"
+                # Order popups (owner, Nov 29): the unified popup
+                # marker must be in the client bundle.
+                $popupsHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-popup-arrows" -List | Select-Object -First 1
+                if (-not $popupsHit) { throw "order popups patch missing from bundle (desktop-popup-arrows not found)" }
+                Write-Output "SMOKE ORDER POPUPS OK"
+                # Walking Customer default (owner, Nov 29): the
+                # default name must be in the client bundle.
+                $walkingHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Walking Customer" -List | Select-Object -First 1
+                if (-not $walkingHit) { throw "walking customer patch missing from bundle (Walking Customer not found)" }
+                Write-Output "SMOKE WALKING CUSTOMER OK"
                 # Allow Price Change (owner, Nov 29): the flag +
                 # the grid refusal message must be in the bundle.
                 $priceHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "allow_price_change" -List | Select-Object -First 1
