@@ -356,8 +356,33 @@ jobs:
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\nsis.log"
-          $makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-          if (-not $makensis) { $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe" }
+          # makensis can land in several places depending on the
+          # runner image / choco state (2.27.9 run: choco said OK
+          # but the exe was neither on PATH nor in Program Files
+          # (x86)). Search every known location; if none has it,
+          # force-reinstall once and search again.
+          function Find-Makensis {
+            $cmd = (Get-Command makensis -ErrorAction SilentlyContinue).Source
+            if ($cmd -and (Test-Path $cmd)) { return $cmd }
+            $candidates = @(
+              "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+              "${env:ProgramFiles}\NSIS\makensis.exe",
+              "C:\ProgramData\chocolatey\bin\makensis.exe",
+              "C:\ProgramData\chocolatey\lib\nsis\tools\makensis.exe"
+            )
+            foreach ($c in $candidates) { if (Test-Path $c) { return $c } }
+            $found = Get-ChildItem "C:\Program Files (x86)\NSIS", "C:\Program Files\NSIS" -Filter makensis.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { return $found.FullName }
+            return $null
+          }
+          $makensis = Find-Makensis
+          if (-not $makensis) {
+            Write-Output "makensis not found after choco install — force-reinstalling NSIS"
+            choco install nsis -y --force --no-progress
+            $makensis = Find-Makensis
+          }
+          if (-not $makensis) { throw "makensis.exe not found in any known location after force-reinstall" }
+          Write-Output "Using makensis: $makensis"
           & $makensis kkr-desktop-setup.nsi 2>&1 | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
