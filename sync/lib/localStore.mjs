@@ -102,9 +102,23 @@ export function applyToPostgresSql({ items = [], stock = [] }, branchId) {
       `ON CONFLICT (id) DO UPDATE SET category_id=EXCLUDED.category_id, name=EXCLUDED.name, name_ur=EXCLUDED.name_ur, description=EXCLUDED.description, price_paisa=EXCLUDED.price_paisa, is_available=EXCLUDED.is_available, sort_order=EXCLUDED.sort_order, updated_at=now();`,
     );
     for (const v of ci.variants || []) {
+      // A cloud variant can carry a DIFFERENT id than the local row
+      // for the same (item, name) — the desktop DB was copied from
+      // live while the target may have been seeded separately
+      // (proven against staging, Nov 28, 2026: duplicate key on
+      // item_variants_tenant_id_item_id_name_key). So: first let the
+      // cloud price win on the local row matched by natural key
+      // (keeping the local id — local order_items may reference it),
+      // then insert only when no natural-key row exists, with the
+      // id-conflict update covering the same-id case.
+      lines.push(
+        `UPDATE item_variants SET price_paisa=${num(v.price_paisa)}, price_delta_paisa=${num(v.price_delta_paisa)}, sort_order=${num(v.sort_order)} ` +
+        `WHERE tenant_id = current_setting('app.tenant_id')::uuid AND item_id=${esc(ci.id)} AND name=${esc(v.name)} AND id <> ${esc(v.id)};`,
+      );
       lines.push(
         `INSERT INTO item_variants (tenant_id, id, item_id, name, price_paisa, price_delta_paisa, sort_order) ` +
-        `VALUES (current_setting('app.tenant_id')::uuid, ${esc(v.id)}, ${esc(ci.id)}, ${esc(v.name)}, ${num(v.price_paisa)}, ${num(v.price_delta_paisa)}, ${num(v.sort_order)}) ` +
+        `SELECT current_setting('app.tenant_id')::uuid, ${esc(v.id)}, ${esc(ci.id)}, ${esc(v.name)}, ${num(v.price_paisa)}, ${num(v.price_delta_paisa)}, ${num(v.sort_order)} ` +
+        `WHERE NOT EXISTS (SELECT 1 FROM item_variants WHERE tenant_id = current_setting('app.tenant_id')::uuid AND item_id=${esc(ci.id)} AND name=${esc(v.name)} AND id <> ${esc(v.id)}) ` +
         `ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price_paisa=EXCLUDED.price_paisa, price_delta_paisa=EXCLUDED.price_delta_paisa, sort_order=EXCLUDED.sort_order;`,
       );
     }
@@ -131,7 +145,15 @@ export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
   const db = cfg.localDb;
   if (!db.password) throw new Error("applyPostgresPull: no local DB password (KKR_LOCAL_DB_PASSWORD)");
   const tenantId = cfg.localTenantId || "11111111-1111-1111-1111-111111111111";
-  const sql = `SET app.tenant_id = '${tenantId}';\n` + applyToPostgresSql({ items, stock }, cfg.branchId);
+  // sync_stock_snapshot is a sync-owned reference table (NOT part of
+  // the POS schema — no POS migration creates it). Create it
+  // idempotently so a fresh desktop database accepts the pull; no
+  // FKs, because branch_id carries the TARGET branch id.
+  const snapshotDdl =
+    "CREATE TABLE IF NOT EXISTS sync_stock_snapshot (" +
+    "ingredient_id uuid, branch_id uuid, quantity numeric, " +
+    "stock_value_paisa bigint, low_stock boolean, synced_at timestamptz);\n";
+  const sql = `SET app.tenant_id = '${tenantId}';\n` + snapshotDdl + applyToPostgresSql({ items, stock }, cfg.branchId);
   const dir = await mkdtemp(path.join(os.tmpdir(), "kkr-pg-pull-"));
   const sqlFile = path.join(dir, "pull.sql");
   await writeFile(sqlFile, sql, "utf8");

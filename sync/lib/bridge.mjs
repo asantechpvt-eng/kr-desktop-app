@@ -1,0 +1,659 @@
+// Bridge — turns LOCAL Postgres orders into sync outbox ops.
+//
+// Why this exists (Nov 28, 2026): in the desktop app the POS server
+// runs on the till PC itself, so every order is saved ONLINE (to the
+// local Postgres) and the web outbox (local/outbox.json) is never
+// filled. The sync engine alone would therefore sync nothing. The
+// bridge reads the local orders that have not reached the chosen
+// server yet and appends `offline_sale` ops (the exact shape
+// POS lib/offline.ts accepts) to the outbox file, so the existing
+// engine push drains them unchanged.
+//
+// Purpose (owner, Nov 28): ALL restaurant work happens OFFLINE on
+// the till PC. The chosen subdomain exists ONLY for (1) the AsanAI
+// agent to answer record questions and (2) backup. The restaurant
+// never depends on it — the bridge + engine run in the background
+// and a failure here never blocks the till.
+//
+// Rules honoured (POS contract at pinned ref 12e19a06):
+//   - clientRef is the idempotency key: the order's own client_ref
+//     when it is a valid UUID, else a STABLE UUID derived from the
+//     order id (sha256, version/variant bits set) — the same order
+//     always derives the same ref, so a re-push is a server-side
+//     duplicate, never a second sale.
+//   - A sale's till session must exist ON THE TARGET, belong to the
+//     target branch, and be opened by the sync login user
+//     (syncOfflineSale: NOT_YOUR_SESSION otherwise). So each local
+//     session first lands via a `session_open` op (userId = the sync
+//     user), and sale ops carry tillSessionId "local:<local id>"
+//     until the engine's Phase-0 drain rewrites it from the
+//     session_open verdict (mirrors the web till's drain).
+//   - Sold totals are reproduced from stored snapshots: lines carry
+//     price snapshots AS SOLD (unit_price_paisa minus addons), the
+//     bill-level discount remainder rides as a manual fixed
+//     discount, service charges ride as fixed amounts from
+//     service_breakdown. The server recomputes and must match to
+//     the paisa (TOTALS_INCONSISTENT otherwise).
+//   - finalStatus is open | held | paid ONLY (parseOfflineOp).
+//     Voided orders therefore never push (see limitations).
+//
+// Limitations (documented, never silent — every skip is counted in
+// the run notes):
+//   - Orders voided before first push are skipped (no voided
+//     finalStatus exists). Orders voided AFTER push are skipped too:
+//     the session-op `order_void` needs the voider's userId bound,
+//     and local orders carry no voided_by — phase 2.
+//   - Orders AMENDED after push (lines changed, still unpaid) are
+//     skipped: saved_order_amend needs the server order's expected
+//     total + updated_at, which the bridge does not track — phase 2.
+//     (Paid-after-push IS handled: the same clientRef re-sends as
+//     paid and the server's pay leg settles the landed order.)
+//   - Orders with a coupon or loyalty redemption are skipped: their
+//     totals are server-priced and cannot be reconstructed.
+//   - Orders with round_off_paisa != 0 are skipped: parseOfflineOp
+//     validates roundOffPaisa but does not copy it into the parsed
+//     op (upstream quirk at 12e19a06), so the server recomputation
+//     would compare against roundOff = 0 and refuse the sale.
+//   - Delivery rider is NOT carried (the server validates the rider
+//     on the target; local rider ids may not exist there). The
+//     delivery order itself, address, phone and fee all sync.
+//   - Session money ops (expenses, receipts, closes, clock ops) are
+//     phase 2: only session_open is bridged, so target sessions stay
+//     open. Sales still land on the right cashier/branch/day.
+//   - A local session spanning multiple trading days: later-day
+//     sales can be refused STALE_SESSION by the server (its rule,
+//     mirrored faithfully). Cashiers who close/open daily — the
+//     normal till flow — never hit this.
+//
+// Tracking file (paths.syncTracking): {
+//   orders:   { [localOrderId]: { clientRef, serverOrderId,
+//               serverOrderNumber, pushedStatus, pushedUpdatedAt,
+//               linesHash } },
+//   sessions: { [localSessionId]: { clientRef, localSessionId,
+//               serverSessionId } }
+// }
+// recordResults() folds engine verdicts into it after every push.
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { readOutbox, writeOutbox } from "./outboxStore.mjs";
+
+const execFileAsync = promisify(execFile);
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const isUuid = (v) => typeof v === "string" && UUID_RE.test(v);
+
+// Deterministic UUID from a seed string (sha256 -> first 16 bytes,
+// RFC 4122 version 5 + variant bits). Same seed -> same UUID,
+// forever — that stability is what makes re-pushes idempotent.
+export function stableUuid(seed) {
+  const h = createHash("sha256").update(String(seed)).digest();
+  const b = Buffer.from(h.subarray(0, 16));
+  b[6] = (b[6] & 0x0f) | 0x50; // version 5
+  b[8] = (b[8] & 0x3f) | 0x80; // variant 10xx
+  const hex = b.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+// ---------------------------------------------------------------------------
+// psql read helpers (same pattern as localStore.applyPostgresPull:
+// password via PGPASSWORD env only, never on the command line).
+// ---------------------------------------------------------------------------
+
+async function psqlJson(cfg, sql) {
+  const db = cfg.localDb;
+  if (!db.password) {
+    throw new Error("bridge: no local DB password (KKR_LOCAL_DB_PASSWORD)");
+  }
+  const { stdout } = await execFileAsync(
+    "psql",
+    [
+      "-h", db.host, "-p", String(db.port),
+      "-U", db.user, "-d", db.database,
+      "-v", "ON_ERROR_STOP=1", "-tA", "-c", sql,
+    ],
+    {
+      env: { ...process.env, PGPASSWORD: db.password },
+      timeout: 120_000,
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  const text = stdout.trim();
+  if (!text) return null;
+  return JSON.parse(text);
+}
+
+const agg = (inner) =>
+  `SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (${inner}) t`;
+
+// ---------------------------------------------------------------------------
+// Tracking file
+// ---------------------------------------------------------------------------
+
+export async function readTracking(trackingPath) {
+  try {
+    const raw = JSON.parse(await readFile(trackingPath, "utf8"));
+    return { orders: raw.orders ?? {}, sessions: raw.sessions ?? {} };
+  } catch {
+    return { orders: {}, sessions: {} };
+  }
+}
+
+export async function writeTracking(trackingPath, tracking) {
+  await mkdir(path.dirname(trackingPath), { recursive: true });
+  await writeFile(trackingPath, JSON.stringify(tracking, null, 2) + "\n", "utf8");
+}
+
+// Fold one push run's verdicts into the tracking file. Only
+// created/duplicate verdicts count as landed (silence is never
+// success — the engine's Guarantee #1). Returns counts.
+export async function recordResults(cfg, results) {
+  const trackingPath = cfg.paths.syncTracking;
+  const tracking = await readTracking(trackingPath);
+  const byRef = new Map();
+  for (const [orderId, t] of Object.entries(tracking.orders)) {
+    byRef.set(t.clientRef, { kind: "order", id: orderId, entry: t });
+  }
+  for (const [sessionId, t] of Object.entries(tracking.sessions)) {
+    byRef.set(t.clientRef, { kind: "session", id: sessionId, entry: t });
+  }
+  let ordersRecorded = 0;
+  let sessionsRecorded = 0;
+  for (const r of results || []) {
+    if (!r || (r.status !== "created" && r.status !== "duplicate")) continue;
+    const hit = byRef.get(r.clientRef);
+    if (!hit) continue;
+    if (hit.kind === "order") {
+      if (r.orderId) hit.entry.serverOrderId = r.orderId;
+      if (r.orderNumber != null) hit.entry.serverOrderNumber = r.orderNumber;
+      ordersRecorded++;
+    } else {
+      if (r.sessionId) hit.entry.serverSessionId = r.sessionId;
+      sessionsRecorded++;
+    }
+  }
+  await writeTracking(trackingPath, tracking);
+  return { ordersRecorded, sessionsRecorded };
+}
+
+// ---------------------------------------------------------------------------
+// Branch mapping: local branch id -> target branch id. The server
+// checks the branch exists ON THE TARGET, so ops must carry target
+// ids. Match by name (case-insensitive); a single active target
+// branch maps every local branch (the KKR one-branch reality).
+// ---------------------------------------------------------------------------
+
+export function mapBranches(localBranches, targetBranches) {
+  const active = (targetBranches || []).filter((b) => b.is_active !== false);
+  const map = new Map();
+  for (const lb of localBranches || []) {
+    const byName = active.find(
+      (tb) => String(tb.name || "").trim().toLowerCase() === String(lb.name || "").trim().toLowerCase(),
+    );
+    if (byName) map.set(lb.id, byName.id);
+    else if (active.length === 1) map.set(lb.id, active[0].id);
+  }
+  return map;
+}
+
+// ---------------------------------------------------------------------------
+// Pure op building from DB rows (unit-testable without Postgres).
+// rows = { orders, itemsByOrder, paymentsByOrder, sessionsById,
+//          customersById, reasonsById, rounding, promotionsStacking }
+// ctx  = { branchMap: Map, syncUserId, tracking, nowIso }
+// Returns { ops, skipped: {reason: count}, notes, trackingPatch }
+// where trackingPatch holds the NEW tracking entries for the ops
+// built (persisted by the caller only after the ops are queued).
+// ---------------------------------------------------------------------------
+
+function linesHashOf(items) {
+  const canon = items
+    .map((i) =>
+      [
+        i.item_id ?? "", i.deal_id ?? "", i.variant_id ?? "",
+        i.name_snapshot ?? "", String(i.qty), i.unit_price_paisa,
+        i.line_discount_paisa, JSON.stringify(i.addons ?? []),
+      ].join("|"),
+    )
+    .join(";");
+  return createHash("sha256").update(canon).digest("hex").slice(0, 16);
+}
+
+function toIso(v) {
+  if (!v) return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+function buildLine(item) {
+  const addonsRaw = Array.isArray(item.addons) ? item.addons : [];
+  const addons = addonsRaw.map((a) => ({
+    id: isUuid(a?.id) ? a.id : null,
+    name: String(a?.name ?? "Addon"),
+    pricePaisa: Number(a?.pricePaisa ?? a?.price_paisa ?? 0) || 0,
+    qty: Number(a?.qty ?? 1) || 1,
+  }));
+  const addonsTotal = addons.reduce((s, a) => s + a.pricePaisa * a.qty, 0);
+  const unit = Number(item.unit_price_paisa) || 0;
+  const qty = Number(item.qty);
+  // byWeight: the menu flag when joined; a fractional qty without
+  // the flag still needs it (parseLine rejects qty < 1 otherwise).
+  const byWeight = item.sell_by_weight === true || (Number.isFinite(qty) && qty < 1);
+  return {
+    itemId: isUuid(item.item_id) ? item.item_id : null,
+    dealId: isUuid(item.deal_id) ? item.deal_id : null,
+    categoryId: isUuid(item.category_id) ? item.category_id : null,
+    variantId: isUuid(item.variant_id) ? item.variant_id : null,
+    name: String(item.name_snapshot ?? "Item").slice(0, 160),
+    variantName: item.variant_name_snapshot ?? null,
+    basePricePaisa: unit - addonsTotal,
+    variantDeltaPaisa: 0,
+    addons,
+    qty,
+    ...(byWeight ? { byWeight: true } : {}),
+    taxRatePercent: item.tax_rate_percent ?? "0",
+    taxInclusive: item.prices_include_tax === true,
+    lineDiscountPaisa: Number(item.line_discount_paisa) || 0,
+  };
+}
+
+export function buildOpsFromRows(rows, ctx) {
+  const { branchMap, syncUserId, tracking, nowIso } = ctx;
+  const ops = [];
+  const skipped = {};
+  const notes = [];
+  const trackingPatch = { orders: {}, sessions: {} };
+  const skip = (reason, orderId) => {
+    skipped[reason] = (skipped[reason] ?? 0) + 1;
+    if (orderId) notes.push(`bridge: skipped order ${orderId} (${reason})`);
+  };
+
+  const sessionsNeeded = new Map(); // localSessionId -> session row
+
+  for (const order of rows.orders) {
+    const items = (rows.itemsByOrder.get(order.id) ?? []).filter(
+      (i) => i.is_voided !== true,
+    );
+    const tracked = tracking.orders[order.id];
+    const status = order.status;
+
+    // Voided: never pushes (no voided finalStatus). Counted once
+    // per run while it stays unpushed; after push it stays skipped
+    // the same way (phase 2 — order_void needs the voider bound).
+    if (status === "voided") {
+      skip(tracked ? "voided_after_push" : "voided_before_push", order.id);
+      continue;
+    }
+    if (status !== "open" && status !== "held" && status !== "paid") {
+      skip(`status_${status}`, order.id);
+      continue;
+    }
+    // Unchanged since push -> nothing to do. Compare as TIMES, not
+    // strings: Postgres renders timestamptz with "+00:00" while JS
+    // writes "Z" — a lexicographic compare would misorder them.
+    const updatedMs = Date.parse(order.updated_at ?? "");
+    const pushedMs = Date.parse(tracked?.pushedUpdatedAt ?? "");
+    if (
+      tracked &&
+      tracked.pushedStatus === status &&
+      Number.isFinite(updatedMs) &&
+      Number.isFinite(pushedMs) &&
+      updatedMs <= pushedMs
+    ) {
+      continue;
+    }
+    // Changed after push but not a payment -> amend (phase 2).
+    if (tracked && tracked.pushedStatus === status) {
+      const hash = linesHashOf(items);
+      if (tracked.linesHash && tracked.linesHash !== hash) {
+        skip("amended_after_push", order.id);
+        continue;
+      }
+      // Same lines, same status, newer updated_at (e.g. a note
+      // edit): nothing money-bearing to re-send.
+      continue;
+    }
+    if (order.coupon_id) { skip("coupon_order", order.id); continue; }
+    if ((Number(order.loyalty_points_redeemed) || 0) > 0) {
+      skip("loyalty_order", order.id);
+      continue;
+    }
+    if ((Number(order.round_off_paisa) || 0) !== 0) {
+      skip("round_off_order", order.id);
+      continue;
+    }
+    if (items.length === 0) { skip("no_lines", order.id); continue; }
+    if (items.length > 100) { skip("too_many_lines", order.id); continue; }
+
+    const targetBranchId = branchMap.get(order.branch_id);
+    if (!targetBranchId) { skip("branch_unmapped", order.id); continue; }
+    if (!order.till_session_id) { skip("no_session", order.id); continue; }
+    const session = rows.sessionsById.get(order.till_session_id);
+    if (!session) { skip("session_missing", order.id); continue; }
+    sessionsNeeded.set(session.id, session);
+
+    if (
+      order.type === "delivery" &&
+      !(typeof order.delivery_address === "string" && order.delivery_address.trim())
+    ) {
+      skip("delivery_no_address", order.id);
+      continue;
+    }
+
+    const clientRef =
+      tracked?.clientRef ??
+      (isUuid(order.client_ref) ? order.client_ref : stableUuid(`order:${order.id}`));
+
+    const lines = items.map(buildLine);
+    const lineDiscountSum = lines.reduce((s, l) => s + l.lineDiscountPaisa, 0);
+    const discountRemainder =
+      (Number(order.discount_total_paisa) || 0) - lineDiscountSum;
+    const discount =
+      discountRemainder > 0
+        ? {
+            kind: "manual",
+            discountType: "fixed",
+            valuePaisa: discountRemainder,
+            name: order.discount_name || "Discount",
+          }
+        : null;
+    const reasonName = order.discount_reason_id
+      ? (rows.reasonsById.get(order.discount_reason_id)?.name ?? null)
+      : null;
+
+    let serviceCharges = [];
+    const breakdown = Array.isArray(order.service_breakdown)
+      ? order.service_breakdown
+      : [];
+    for (const c of breakdown) {
+      if (c && typeof c.name === "string" && Number.isFinite(Number(c.amount_paisa))) {
+        serviceCharges.push({
+          name: c.name,
+          chargeType: "fixed",
+          valuePaisa: Number(c.amount_paisa),
+        });
+      }
+    }
+    if (serviceCharges.length === 0 && (Number(order.service_total_paisa) || 0) > 0) {
+      serviceCharges = [
+        {
+          name: "Service Charge",
+          chargeType: "fixed",
+          valuePaisa: Number(order.service_total_paisa),
+        },
+      ];
+    }
+
+    let payments = null;
+    if (status === "paid") {
+      payments = (rows.paymentsByOrder.get(order.id) ?? [])
+        .filter((p) => (Number(p.amount_paisa) || 0) >= 1)
+        .map((p) => ({
+          paymentMethodId: isUuid(p.payment_method_id) ? p.payment_method_id : null,
+          name: p.method_name_snapshot || "Cash",
+          type: p.method_type_snapshot || "other",
+          amountPaisa: Number(p.amount_paisa),
+          tenderedPaisa:
+            Number(p.tendered_paisa) >= 1 ? Number(p.tendered_paisa) : Number(p.amount_paisa),
+        }));
+      if (payments.length === 0) { skip("paid_no_payments", order.id); continue; }
+    }
+
+    const customer = order.customer_id
+      ? rows.customersById.get(order.customer_id)
+      : null;
+
+    const op = {
+      clientRef,
+      draftIdentity: true,
+      kind: "offline_sale",
+      queuedAt: nowIso,
+      soldAt: toIso(order.created_at) ?? nowIso,
+      branchId: targetBranchId,
+      tillSessionId: `local:${order.till_session_id}`,
+      type: order.type,
+      tableId: isUuid(order.table_id) ? order.table_id : null,
+      customerId: isUuid(order.customer_id) ? order.customer_id : null,
+      customerName: customer?.name ?? null,
+      customerPhone: customer?.phone ?? null,
+      guests: Number.isInteger(order.guests) ? order.guests : null,
+      context:
+        order.order_context && typeof order.order_context === "object"
+          ? order.order_context
+          : null,
+      finalStatus: status,
+      lines,
+      promotionsStacking: rows.promotionsStacking === "combine" ? "combine" : "highest",
+      discount,
+      discountRuleId: null,
+      discountReasonId: null,
+      discountReasonName: reasonName,
+      approvalPin: null,
+      serviceCharges,
+      servicePercentOverride:
+        order.service_percent_override == null
+          ? null
+          : Number(order.service_percent_override),
+      taxPercentOverride:
+        order.tax_percent_override == null
+          ? null
+          : Number(order.tax_percent_override),
+      rounding: ["none", "nearest_rupee", "nearest_5", "nearest_10"].includes(
+        rows.rounding,
+      )
+        ? rows.rounding
+        : "none",
+      roundOffPaisa: 0,
+      roundOffMode: "off",
+      soldTotals: {
+        subtotalPaisa: Number(order.subtotal_paisa) || 0,
+        discountTotalPaisa: Number(order.discount_total_paisa) || 0,
+        serviceTotalPaisa: Number(order.service_total_paisa) || 0,
+        taxTotalPaisa: Number(order.tax_total_paisa) || 0,
+        grandTotalPaisa: Number(order.grand_total_paisa) || 0,
+      },
+      payments,
+      ...(order.type === "delivery"
+        ? {
+            deliveryAddress: String(order.delivery_address).trim(),
+            deliveryPhone: order.delivery_phone ?? null,
+            deliveryFeePaisa: Number(order.delivery_fee_paisa) || 0,
+            deliveryZoneId: isUuid(order.delivery_zone_id)
+              ? order.delivery_zone_id
+              : null,
+            // riderUserId deliberately omitted — the server validates
+            // the rider ON THE TARGET; a local rider id may not
+            // exist there and would refuse the whole sale.
+          }
+        : {}),
+    };
+    ops.push(op);
+    trackingPatch.orders[order.id] = {
+      clientRef,
+      serverOrderId: tracked?.serverOrderId ?? null,
+      serverOrderNumber: tracked?.serverOrderNumber ?? null,
+      pushedStatus: status,
+      pushedUpdatedAt: String(order.updated_at ?? ""),
+      linesHash: linesHashOf(items),
+    };
+  }
+
+  // session_open ops first (the engine drains them in Phase 0 and
+  // rewrites the sale ops' local: session ids from the verdicts).
+  const sessionOps = [];
+  for (const session of sessionsNeeded.values()) {
+    const trackedSession = tracking.sessions[session.id];
+    if (trackedSession?.serverSessionId) continue; // already landed
+    const clientRef =
+      trackedSession?.clientRef ??
+      (isUuid(session.client_ref)
+        ? session.client_ref
+        : stableUuid(`session:${session.id}`));
+    const targetBranchId = branchMap.get(session.branch_id);
+    if (!targetBranchId) {
+      skip("session_branch_unmapped", session.id);
+      continue;
+    }
+    sessionOps.push({
+      clientRef,
+      kind: "session_open",
+      queuedAt: nowIso,
+      branchId: targetBranchId,
+      userId: syncUserId,
+      openingFloatPaisa: Number(session.opening_float_paisa) || 0,
+      openedAt: toIso(session.opened_at) ?? nowIso,
+      localSessionId: `local:${session.id}`,
+    });
+    trackingPatch.sessions[session.id] = {
+      clientRef,
+      localSessionId: `local:${session.id}`,
+      serverSessionId: null,
+    };
+  }
+
+  return { ops: [...sessionOps, ...ops], skipped, notes, trackingPatch };
+}
+
+// ---------------------------------------------------------------------------
+// DB fetch + outbox append (the runSync entry point).
+// ctx = { targetBranches, syncUserId }
+// Returns { queued, skipped, notes, branchMap } — branchMap lets the
+// engine pick the pull branch.
+// ---------------------------------------------------------------------------
+
+export async function runBridge(cfg, ctx) {
+  const tracking = await readTracking(cfg.paths.syncTracking);
+
+  const settingsRows = await psqlJson(
+    cfg,
+    agg("SELECT rounding_rule, promotions_stacking FROM tenant_settings LIMIT 1"),
+  );
+  const localBranches = await psqlJson(
+    cfg,
+    agg("SELECT id, name FROM branches ORDER BY name"),
+  );
+  const branchMap = mapBranches(localBranches, ctx.targetBranches);
+
+  const orderRows = await psqlJson(
+    cfg,
+    agg(
+      `SELECT id, client_ref, branch_id, till_session_id, type, status,
+              table_id, customer_id, guests, order_context,
+              created_at, updated_at, subtotal_paisa,
+              discount_total_paisa, service_total_paisa,
+              tax_total_paisa, grand_total_paisa, round_off_paisa,
+              service_breakdown, service_percent_override,
+              tax_percent_override, delivery_address, delivery_phone,
+              delivery_fee_paisa, delivery_zone_id, discount_name,
+              discount_reason_id, coupon_id, loyalty_points_redeemed
+         FROM orders
+        ORDER BY created_at ASC`,
+    ),
+  );
+  const itemRows = await psqlJson(
+    cfg,
+    agg(
+      `SELECT oi.order_id, oi.item_id, oi.deal_id, oi.variant_id,
+              oi.name_snapshot, oi.variant_name_snapshot, oi.qty,
+              oi.unit_price_paisa, oi.line_discount_paisa,
+              oi.tax_rate_percent, oi.addons, oi.is_voided,
+              mi.category_id AS category_id,
+              mi.sell_by_weight AS sell_by_weight,
+              tp.prices_include_tax AS prices_include_tax
+         FROM order_items oi
+         LEFT JOIN menu_items mi ON mi.id = oi.item_id
+         LEFT JOIN tax_profiles tp ON tp.id = mi.tax_profile_id
+        ORDER BY oi.order_id, oi.sort_order, oi.created_at`,
+    ),
+  );
+  const paymentRows = await psqlJson(
+    cfg,
+    agg(
+      `SELECT order_id, payment_method_id, method_name_snapshot,
+              method_type_snapshot, amount_paisa, tendered_paisa
+         FROM order_payments
+        ORDER BY order_id, created_at`,
+    ),
+  );
+  const sessionRows = await psqlJson(
+    cfg,
+    agg(
+      `SELECT id, branch_id, opening_float_paisa, opened_at, status,
+              client_ref
+         FROM till_sessions`,
+    ),
+  );
+  const customerRows = await psqlJson(
+    cfg,
+    agg("SELECT id, name, phone FROM customers"),
+  );
+  const reasonRows = await psqlJson(
+    cfg,
+    agg("SELECT id, name FROM discount_reasons"),
+  );
+
+  const groupBy = (list, key) => {
+    const m = new Map();
+    for (const r of list || []) {
+      const k = r[key];
+      if (!m.has(k)) m.set(k, []);
+      m.get(k).push(r);
+    }
+    return m;
+  };
+  const byId = (list) => new Map((list || []).map((r) => [r.id, r]));
+
+  const built = buildOpsFromRows(
+    {
+      orders: orderRows || [],
+      itemsByOrder: groupBy(itemRows, "order_id"),
+      paymentsByOrder: groupBy(paymentRows, "order_id"),
+      sessionsById: byId(sessionRows),
+      customersById: byId(customerRows),
+      reasonsById: byId(reasonRows),
+      rounding: settingsRows?.[0]?.rounding_rule ?? "none",
+      promotionsStacking: settingsRows?.[0]?.promotions_stacking ?? "highest",
+    },
+    {
+      branchMap,
+      syncUserId: ctx.syncUserId,
+      tracking,
+      nowIso: new Date().toISOString(),
+    },
+  );
+
+  // Append to the outbox. Dedup key = clientRef + kind + finalStatus:
+  // an identical op queued by an earlier run that never drained must
+  // not queue twice, but a pay-after-push follow-up (same clientRef,
+  // finalStatus paid) MUST queue alongside the still-queued open op
+  // — the server drains them in order (create, then pay leg).
+  const outbox = await readOutbox(cfg.paths.outbox);
+  const opKey = (op) => `${op?.clientRef}|${op?.kind}|${op?.finalStatus ?? ""}`;
+  const queuedKeys = new Set(outbox.ops.map((q) => opKey(q.op)));
+  let queued = 0;
+  for (const op of built.ops) {
+    if (queuedKeys.has(opKey(op))) continue;
+    outbox.ops.push({ op, attempts: 0, lastError: null, failed: false });
+    queuedKeys.add(opKey(op));
+    queued++;
+  }
+  if (queued > 0) await writeOutbox(cfg.paths.outbox, outbox);
+
+  // Persist tracking entries for everything we built (even ops
+  // already queued): pushedStatus/pushedUpdatedAt advance only when
+  // the op is (re)queued — recordResults fills server ids later.
+  // An op that hard-fails stays failed in the outbox, visible; its
+  // tracking entry keeps the clientRef stable for any manual retry.
+  for (const [id, entry] of Object.entries(built.trackingPatch.orders)) {
+    tracking.orders[id] = { ...tracking.orders[id], ...entry };
+  }
+  for (const [id, entry] of Object.entries(built.trackingPatch.sessions)) {
+    tracking.sessions[id] = { ...tracking.sessions[id], ...entry };
+  }
+  await writeTracking(cfg.paths.syncTracking, tracking);
+
+  return { queued, skipped: built.skipped, notes: built.notes, branchMap };
+}

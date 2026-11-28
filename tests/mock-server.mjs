@@ -67,7 +67,7 @@ export function startMockServer(opts = {}) {
             continue;
           }
           if (seen.has(clientRef)) {
-            results.push({ clientRef, status: "duplicate", orderId: `order-${clientRef.slice(0, 8)}`, orderNumber: 99 });
+            results.push({ clientRef, status: "duplicate", orderId: `order-${clientRef.slice(0, 8)}`, orderNumber: 99, ...(op.kind === "session_open" ? { sessionId: `sess-${clientRef.slice(0, 8)}` } : {}) });
             continue;
           }
           seen.add(clientRef);
@@ -77,10 +77,27 @@ export function startMockServer(opts = {}) {
             results.push({ clientRef, status: "created", orderId: `order-${clientRef.slice(0, 8)}`, orderNumber: n, priceVariancePaisa: 0 });
           } else {
             createdSessionOps.push({ clientRef, kind: op.kind });
-            results.push({ clientRef, status: "created" });
+            // Real route: session_open verdicts carry the server session id.
+            results.push({ clientRef, status: "created", ...(op.kind === "session_open" ? { sessionId: `sess-${clientRef.slice(0, 8)}` } : {}) });
           }
         }
         return send(200, { results });
+      }
+      if (req.method === "GET" && url.pathname === "/api/me") {
+        return send(200, {
+          tenant: { id: "tenant-1", name: "Mock KKR", slug: "kkr" },
+          user: { id: "user-1", full_name: "Mock Cashier", email: "cashier@mock.test", role_name: "cashier" },
+          pinSet: true,
+          features: {},
+          subscription: null,
+        });
+      }
+      if (req.method === "GET" && url.pathname === "/api/branches") {
+        return send(200, {
+          branches: [
+            { id: "branch-1", name: "Main Branch", code: "MAIN", is_active: true },
+          ],
+        });
       }
       if (req.method === "GET" && url.pathname === "/api/menu/items") {
         return send(200, { items: cloudItems });

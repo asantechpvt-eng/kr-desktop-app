@@ -22,10 +22,14 @@
 //
 // Everything is local: no network call is made by this shell except the
 // localhost health probe, the Tauri updater check (opt-in, see
-// tauri.conf.json), and answering tablet discovery probes on the LAN
+// tauri.conf.json), answering tablet discovery probes on the LAN
 // (UDP :47474, reply only — tablets find this till automatically, even
-// after the router changes this PC's IP). Live
-// (pos.kkrrestaurant.com) is never touched.
+// after the router changes this PC's IP), and — ONLY when the owner
+// turns Server Sync ON (default OFF) — the background sync engine
+// copying records to the ONE subdomain the owner picked (staging
+// first; live only when he selects it). The restaurant never depends
+// on that subdomain: all work happens offline on this PC; the copy
+// exists for the AsanAI agent's record answers + backup.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -1209,6 +1213,386 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
         .map_err(|e| format!("open sync status: {e}"))
 }
 
+// ---------------------------------------------------------------------------
+// Server sync (owner, Nov 28): the restaurant runs 100% offline on
+// this PC. Sync only copies records to the chosen subdomain — for
+// the AsanAI agent's record answers and for backup — and pulls
+// master data down. It is DEFAULT OFF, runs in the background when
+// ON (every 5 minutes + a manual "Sync now"), and a failure never
+// blocks the till. The work itself is done by the bundled Node sync
+// engine (resources/sync/sync.mjs, zero npm deps); this shell only
+// stores the settings, spawns it with the right env, and surfaces
+// the last-synced stamp + connection status to the POS.
+// ---------------------------------------------------------------------------
+
+const SYNC_STAGING_URL: &str = "https://kkr.asanaipos.com";
+const SYNC_LIVE_URL: &str = "https://pos.kkrrestaurant.com";
+/// The seeded KKR tenant (full live copy) — fallback only; the real
+/// id is read from the local database when the config is generated.
+const KKR_TENANT_FALLBACK: &str = "990624c4-8aff-4e9b-b957-8f9264fc24bf";
+
+static SYNC_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[derive(Deserialize, Default)]
+struct SyncSettings {
+    target: Option<String>,
+    email: Option<String>,
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+struct SyncCredentials {
+    email: Option<String>,
+    password: Option<String>,
+}
+
+fn sync_settings_path(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("sync-settings.json")
+}
+
+fn sync_credentials_path(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("sync-credentials.json")
+}
+
+fn sync_status_path(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("sync-status.json")
+}
+
+fn sync_dir(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("sync")
+}
+
+fn read_sync_settings(app: &AppHandle) -> SyncSettings {
+    std::fs::read_to_string(sync_settings_path(app))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn read_sync_credentials(app: &AppHandle) -> SyncCredentials {
+    std::fs::read_to_string(sync_credentials_path(app))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn sync_base_url(target: &str) -> &'static str {
+    if target == "live" {
+        SYNC_LIVE_URL
+    } else {
+        SYNC_STAGING_URL
+    }
+}
+
+/// Last connection-check result, persisted so get_sync_settings can
+/// report it without a network call: {status, at} (unix secs).
+fn write_sync_status(app: &AppHandle, status: &str) {
+    let body = serde_json::json!({ "status": status, "at": now_secs() }).to_string();
+    let _ = std::fs::write(sync_status_path(app), body);
+}
+
+fn read_sync_status(app: &AppHandle) -> (String, u64) {
+    if let Ok(text) = std::fs::read_to_string(sync_status_path(app)) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            let status = v
+                .get("status")
+                .and_then(|s| s.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let at = v.get("at").and_then(|s| s.as_u64()).unwrap_or(0);
+            return (status, at);
+        }
+    }
+    ("unknown".to_string(), 0)
+}
+
+fn local_tenant_id(app: &AppHandle) -> String {
+    psql_query(app, &pg_database(), "SELECT id FROM tenants LIMIT 1;")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| KKR_TENANT_FALLBACK.to_string())
+}
+
+/// Generate the engine's config in the app-data sync dir. Paths are
+/// absolute (the engine resolves relatives against its own dir).
+/// branchId stays empty — the engine resolves the target branch via
+/// /api/branches after login. The DB password is NEVER written here
+/// (env only, at spawn time).
+fn write_sync_config(app: &AppHandle, settings: &SyncSettings) -> Result<PathBuf, String> {
+    let dir = sync_dir(app);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("sync dir: {e}"))?;
+    let target = settings.target.as_deref().unwrap_or("staging");
+    let cfg = serde_json::json!({
+        "baseUrl": sync_base_url(target),
+        "tenant": "kkr",
+        "branchId": "",
+        "batchSize": 50,
+        "keepBackups": 7,
+        "localTenantId": local_tenant_id(app),
+        "localDb": {
+            "host": "127.0.0.1",
+            "port": pg_port(),
+            "database": pg_database(),
+            "user": "postgres"
+        },
+        "paths": {
+            "outbox": dir.join("outbox.json").to_string_lossy(),
+            "localStore": dir.join("store.json").to_string_lossy(),
+            "state": dir.join("state.json").to_string_lossy(),
+            "backups": dir.join("backups").to_string_lossy(),
+            "syncTracking": dir.join("sync-tracking.json").to_string_lossy(),
+            "tauriState": sync_state_path(app).to_string_lossy()
+        }
+    });
+    let path = dir.join("config.json");
+    std::fs::write(&path, cfg.to_string()).map_err(|e| format!("sync config: {e}"))?;
+    Ok(path)
+}
+
+/// Spawn the bundled sync engine once. mode: "check" (login probe,
+/// stdout captured + returned) or "full" (bridge -> push -> pull,
+/// output appended to sync.log). Guarded so two runs never overlap.
+/// Non-fatal by design: every error comes back as a string.
+fn run_sync_process(app: &AppHandle, mode: &str) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    if SYNC_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err("already_running".to_string());
+    }
+    let result = run_sync_process_inner(app, mode);
+    SYNC_RUNNING.store(false, Ordering::SeqCst);
+    result
+}
+
+fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String> {
+    let settings = read_sync_settings(app);
+    let creds = read_sync_credentials(app);
+    let target = settings.target.as_deref().unwrap_or("staging");
+    let email = creds
+        .email
+        .clone()
+        .or_else(|| settings.email.clone())
+        .unwrap_or_default();
+    let password = creds.password.clone().unwrap_or_default();
+    if email.is_empty() || password.is_empty() {
+        return Err("login_failed".to_string());
+    }
+    let node_exe = resource(app, "node/node.exe");
+    let sync_js = resource(app, "sync/sync.mjs");
+    if !node_exe.exists() || !sync_js.exists() {
+        return Err("unreachable".to_string());
+    }
+    let config_path = write_sync_config(app, &settings)?;
+    let dir = sync_dir(app);
+    let out_path = if mode == "check" {
+        dir.join("sync-check.out")
+    } else {
+        dir.join("sync.log")
+    };
+    let out_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(mode != "check")
+        .write(true)
+        .truncate(mode == "check")
+        .open(&out_path)
+        .map_err(|e| format!("sync output file: {e}"))?;
+    let out_err = out_file
+        .try_clone()
+        .map_err(|e| format!("sync output clone: {e}"))?;
+    let db_password = pg_password(app)?;
+    let mut cmd = Command::new(&node_exe);
+    let mut child = no_window(&mut cmd)
+        .arg(&sync_js)
+        .arg(mode)
+        .arg("--config")
+        .arg(&config_path)
+        .current_dir(&dir)
+        .env("KKR_SYNC_BASE_URL", sync_base_url(target))
+        .env("KKR_SYNC_EMAIL", &email)
+        .env("KKR_SYNC_PASSWORD", &password)
+        .env("KKR_LOCAL_DB_PASSWORD", &db_password)
+        .env("KKR_SYNC_TAURI_STATE", sync_state_path(app))
+        .env("TZ", "Asia/Karachi")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(out_err))
+        .spawn()
+        .map_err(|e| format!("sync spawn: {e}"))?;
+    // Bounded wait (check: 30 s; full: 15 min — a first sync pushes
+    // the whole local history and takes a pg_dump first).
+    let timeout = if mode == "check" {
+        Duration::from_secs(30)
+    } else {
+        Duration::from_secs(900)
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if mode == "check" {
+                    let text = std::fs::read_to_string(&out_path).unwrap_or_default();
+                    // The check prints ONE JSON line; take the last
+                    // non-empty line in case anything else logged.
+                    let line = text
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("")
+                        .to_string();
+                    return Ok(line);
+                }
+                if status.success() {
+                    return Ok(String::new());
+                }
+                return Err(format!("sync exited with {status} — see sync.log"));
+            }
+            Ok(None) => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    return Err("sync timed out".to_string());
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            Err(e) => return Err(format!("sync wait: {e}")),
+        }
+    }
+}
+
+/// One full sync run (auto-sync loop + manual button share this).
+/// Records the outcome in sync-status.json; never panics.
+fn run_full_sync(app: &AppHandle) {
+    match run_sync_process(app, "full") {
+        Ok(_) => {
+            log("Sync run finished OK");
+            write_sync_status(app, "connected");
+        }
+        Err(e) => {
+            log(&format!("Sync run failed: {e}"));
+            if e != "already_running" {
+                write_sync_status(app, "error");
+            }
+        }
+    }
+}
+
+/// Background auto-sync: first run ~1 minute after the sidecars are
+/// up, then every 5 minutes — only while the owner has sync ON.
+/// Reads the settings fresh each cycle so the toggle takes effect
+/// without a restart. Non-fatal throughout.
+fn start_auto_sync(app: &AppHandle) {
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(60));
+        loop {
+            let settings = read_sync_settings(&handle);
+            if settings.enabled.unwrap_or(false) {
+                run_full_sync(&handle);
+            }
+            std::thread::sleep(Duration::from_secs(300));
+        }
+    });
+}
+
+fn sync_settings_json(app: &AppHandle) -> String {
+    let settings = read_sync_settings(app);
+    let target = settings.target.clone().unwrap_or_else(|| "staging".to_string());
+    let (status, status_at) = read_sync_status(app);
+    serde_json::json!({
+        "target": target.clone(),
+        "baseUrl": sync_base_url(&target),
+        "email": settings.email.clone().unwrap_or_default(),
+        "enabled": settings.enabled.unwrap_or(false),
+        "lastSynced": get_last_synced(app.clone()),
+        "status": status,
+        "statusAt": status_at,
+    })
+    .to_string()
+}
+
+/// Current sync settings for the POS (Settings card + sidebar
+/// modal). NEVER returns the password.
+#[tauri::command]
+fn get_sync_settings(app: AppHandle) -> String {
+    sync_settings_json(&app)
+}
+
+/// Save sync settings. The password is written ONLY when a
+/// non-empty one is supplied (blank = keep the saved password).
+/// Persistent across restarts (app-data files).
+#[tauri::command]
+fn save_sync_settings(
+    app: AppHandle,
+    target: String,
+    email: String,
+    password: Option<String>,
+    enabled: bool,
+) -> Result<String, String> {
+    if target != "staging" && target != "live" {
+        return Err("target must be staging or live".to_string());
+    }
+    let body = serde_json::json!({
+        "target": target.clone(),
+        "email": email.clone(),
+        "enabled": enabled,
+    })
+    .to_string();
+    std::fs::write(sync_settings_path(&app), body).map_err(|e| e.to_string())?;
+    if let Some(pw) = password {
+        if !pw.is_empty() {
+            let creds = serde_json::json!({ "email": email.clone(), "password": pw }).to_string();
+            std::fs::write(sync_credentials_path(&app), creds).map_err(|e| e.to_string())?;
+        }
+    }
+    log(&format!(
+        "Sync settings saved: target={target} enabled={enabled}"
+    ));
+    Ok(sync_settings_json(&app))
+}
+
+/// Live connection probe: runs the engine's `check` mode (login +
+/// /api/me + /api/branches). Returns "connected" | "login_failed" |
+/// "unreachable" and records it for get_sync_settings.
+#[tauri::command]
+fn check_sync_connection(app: AppHandle) -> String {
+    let status = match run_sync_process(&app, "check") {
+        Ok(line) => {
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(&line);
+            match parsed {
+                Ok(v) => v
+                    .get("status")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("unreachable")
+                    .to_string(),
+                Err(_) => "unreachable".to_string(),
+            }
+        }
+        Err(e) if e == "login_failed" => "login_failed".to_string(),
+        Err(e) if e == "already_running" => {
+            // A sync is mid-flight — report the last known status.
+            read_sync_status(&app).0
+        }
+        Err(_) => "unreachable".to_string(),
+    };
+    write_sync_status(&app, &status);
+    status
+}
+
+/// Manual "Sync now": starts one full sync in the background.
+/// Returns "started" or "already_running".
+#[tauri::command]
+fn run_sync_now(app: AppHandle) -> String {
+    use std::sync::atomic::Ordering;
+    if SYNC_RUNNING.load(Ordering::SeqCst) {
+        return "already_running".to_string();
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || run_full_sync(&handle));
+    "started".to_string()
+}
+
 /// App version shown in the POS sidebar footer (desktop only).
 /// Owner numbering starts at 2.27 (Nov 27) — show "2.27", not the
 /// semver "2.27.0" (a trailing ".0" is trimmed for display only).
@@ -1327,7 +1711,7 @@ fn main() {
         .manage(AppState {
             sidecars: Mutex::new(Sidecars::default()),
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
@@ -1424,6 +1808,11 @@ fn main() {
                         }
                     }
                 }
+                // Server sync (owner, Nov 28): background loop, first
+                // run ~1 min from now, then every 5 minutes — only
+                // while the owner has sync ON (default OFF). Started
+                // last so it never competes with first-run provisioning.
+                start_auto_sync(&handle);
             });
             Ok(())
         });

@@ -120,6 +120,19 @@ jobs:
           node scripts/patch-qr-pairing.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-qr.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Desktop-only Server Sync (owner, Nov 28): pick the sync
+      # subdomain (staging first), see Connected status, sync
+      # ON/OFF (default OFF) — Settings card + a sidebar-footer
+      # entry so the CASHIER can reach it too (Settings is
+      # role-gated away from cashiers). Runs after patch_version +
+      # patch_qr (anchors on their lines). Inert in a normal
+      # browser. The smoke test asserts the patch reached the bundle.
+      - name: Patch POS server sync for desktop
+        id: patch_sync
+        run: |
+          node scripts/patch-sync-settings.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-sync.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # Desktop-only border radius (owner, Nov 28): every button
       # and every field gets 5px corners in the desktop app. One
       # global rule appended to globals.css. The smoke test asserts
@@ -247,6 +260,7 @@ jobs:
             New-Item -ItemType Directory -Force -Path installer/package/resources/postgres
             New-Item -ItemType Directory -Force -Path installer/package/resources/db-init
             New-Item -ItemType Directory -Force -Path installer/package/resources/media
+            New-Item -ItemType Directory -Force -Path installer/package/resources/sync/lib
             Copy-Item src-tauri/target/release/kkr-desktop-pos.exe installer/package/
             # The FULL standalone tree, structure preserved: traced deps
             # live in standalone/node_modules (root) and server.js resolves
@@ -284,6 +298,15 @@ jobs:
             $mediaCount = (Get-ChildItem -Recurse -File installer/package/resources/media).Count
             if ($mediaCount -eq 0) { throw "No media files staged — menu photos would 404" }
             Write-Output "Staged $mediaCount media files"
+            # Sync engine (owner, Nov 28): the bundled Node engine the
+            # shell spawns for Server Sync (bridge -> push -> pull).
+            # Zero npm deps — plain .mjs files + the config template.
+            Copy-Item sync/sync.mjs installer/package/resources/sync/
+            Copy-Item sync/status.mjs installer/package/resources/sync/
+            Copy-Item sync/config.json installer/package/resources/sync/
+            Copy-Item sync/lib/*.mjs installer/package/resources/sync/lib/
+            if (-not (Test-Path installer/package/resources/sync/lib/bridge.mjs)) { throw "sync engine not staged (bridge.mjs missing)" }
+            Write-Output "Staged sync engine"
             # Node 20 Windows x64 binary (pin: bump when Node 20 retires)
             Invoke-WebRequest -Uri https://nodejs.org/dist/v20.19.0/node-v20.19.0-win-x64.zip -OutFile node.zip
             Expand-Archive node.zip -DestinationPath node-tmp
@@ -438,6 +461,12 @@ jobs:
                 $qrHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "get_till_address" -List | Select-Object -First 1
                 if (-not $qrHit) { throw "QR pairing patch missing from bundle (get_till_address not found)" }
                 Write-Output "SMOKE QR PATCH OK"
+                # Server Sync (owner, Nov 28): the Settings card +
+                # sidebar modal must be in the bundle — the Tauri
+                # invoke name only exists if the patch landed.
+                $syncHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "run_sync_now" -List | Select-Object -First 1
+                if (-not $syncHit) { throw "sync patch missing from bundle (run_sync_now not found)" }
+                Write-Output "SMOKE SYNC PATCH OK"
                 # Desktop border radius (owner, Nov 28): the 5px
                 # button/field rule must be in the built CSS.
                 $radHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "border-radius:5px!important" -List | Select-Object -First 1
@@ -552,7 +581,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_design2=${{ steps.patch_design2.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
@@ -562,7 +591,7 @@ jobs:
                 echo "----- pos-build.log (error lines) -----"
                 grep -n -i "error" "$RT/pos-build.log" | head -40
               fi
-              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-design2.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
+              for f in patch-realtime.log patch-version.log patch-license.log patch-qr.log patch-sync.log patch-radius.log patch-ui.log patch-resize.log patch-popup.log patch-demand.log patch-design2.log pos-build.log tauri-build.log stage.log nsis.log smoke.log; do
                 if [ -f "$RT/$f" ]; then
                   echo ""
                   echo "----- $f (last 120 lines) -----"

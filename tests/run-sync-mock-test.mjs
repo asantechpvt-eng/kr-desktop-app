@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { startMockServer } from "./mock-server.mjs";
 import { loadConfig } from "../sync/lib/config.mjs";
@@ -148,7 +149,7 @@ check("backup: retention keeps last 7 (9 old + 1 new -> 7)", () => {
 check("backup: pruneBackups() helper keeps newest 7 (verified by count above)", () => {
   assert.equal(backups.length, 7);
 });
-const statusOut = await execFileAsync("node", [path.resolve("sync/status.mjs"), "--config", path.join(tmp, "no-such-config.json")], {
+const statusOut = await execFileAsync("node", [path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sync", "status.mjs"), "--config", path.join(tmp, "no-such-config.json")], {
   env: { ...process.env, KKR_SYNC_STATE: statePath },
 }).then((r) => r.stdout).catch((e) => e.stdout || "");
 check("status: status.mjs prints 'last synced:' with the stamp", () => {

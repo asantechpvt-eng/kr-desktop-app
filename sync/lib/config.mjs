@@ -21,6 +21,9 @@ export async function loadConfig(overrides = {}) {
     keepBackups: Number(file.keepBackups || 7),
     paths: {
       outbox: overrides.outbox || process.env.KKR_SYNC_OUTBOX || file.paths?.outbox || "../local/outbox.json",
+      // Bridge tracking (local order id -> server ids/status). The
+      // desktop shell points this into the app-data sync dir.
+      syncTracking: overrides.syncTracking || process.env.KKR_SYNC_TRACKING || file.paths?.syncTracking || "../local/sync-tracking.json",
       localStore: overrides.localStore || process.env.KKR_SYNC_STORE || file.paths?.localStore || "../local/store.json",
       state: overrides.state || process.env.KKR_SYNC_STATE || file.paths?.state || "./state.json",
       backups: overrides.backups || process.env.KKR_SYNC_BACKUPS || file.paths?.backups || "../local/backups",

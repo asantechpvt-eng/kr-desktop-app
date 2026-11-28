@@ -118,6 +118,8 @@ rem (g) Classic side column drag-resize with the mouse.
 rem (h) tablet no-signal popup ("Tab Connect Nahi Hai", no queue).
 rem (i) demand no-queue: demands send only while connected.
 rem (j) design round 2: zebra lines, F6/F9 highlight, List view removed.
+rem (k) server sync: subdomain picker + Connected status (Settings card
+rem     + sidebar modal so the cashier can reach it too).
 rem Every script fails loudly (exit 1) if upstream changed - the build
 rem stops here instead of shipping a broken app. They are idempotent:
 rem re-running this file is safe.
@@ -130,6 +132,8 @@ if errorlevel 1 goto :fail
 node scripts\patch-license.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-qr-pairing.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-sync-settings.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-border-radius.mjs pos-repo
 if errorlevel 1 goto :fail
@@ -205,6 +209,7 @@ mkdir installer\package\resources\realtime
 mkdir installer\package\resources\postgres
 mkdir installer\package\resources\db-init
 mkdir installer\package\resources\media
+mkdir installer\package\resources\sync\lib
 
 copy /y src-tauri\target\release\kkr-desktop-pos.exe installer\package\ >nul
 if errorlevel 1 goto :fail
@@ -238,6 +243,16 @@ rem Bundled menu photos (live KKR media, committed under media\<tenant>\).
 rem The shell copies them into the writable app-data media dir on start.
 xcopy /e /i /y "media\*" "installer\package\resources\media\" >nul
 if errorlevel 1 goto :fail
+
+rem Sync engine (Server Sync): the bundled Node engine the shell spawns
+rem (bridge -> push -> pull). Zero npm deps - plain .mjs files.
+copy /y sync\sync.mjs installer\package\resources\sync\ >nul
+if errorlevel 1 goto :fail
+copy /y sync\status.mjs installer\package\resources\sync\ >nul
+copy /y sync\config.json installer\package\resources\sync\ >nul
+copy /y sync\lib\*.mjs installer\package\resources\sync\lib\ >nul
+if errorlevel 1 goto :fail
+if not exist installer\package\resources\sync\lib\bridge.mjs goto :fail
 
 if not exist build-cache mkdir build-cache
 

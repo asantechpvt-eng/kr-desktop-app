@@ -17,6 +17,10 @@ fn main() {
             "check_update_now",
             "check_update_available",
             "get_till_address",
+            "get_sync_settings",
+            "save_sync_settings",
+            "check_sync_connection",
+            "run_sync_now",
         ]),
     ))
     .expect("failed to run tauri-build");

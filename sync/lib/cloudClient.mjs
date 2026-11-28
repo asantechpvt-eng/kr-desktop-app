@@ -42,6 +42,15 @@ export function makeClient(baseUrl, cookie) {
     pushSales: (ops) => req("POST", "/api/till/sync", { ops }),
     // POST /api/till/session-ops — same envelope, session-op kinds
     pushSessionOps: (ops) => req("POST", "/api/till/session-ops", { ops }),
+    // GET /api/me — { tenant, user: { id, full_name, email, role_name, ... }, ... }
+    // The bridge needs user.id: session_open ops must name the SYNC
+    // user as opener (the server refuses sales on another cashier's
+    // session — NOT_YOUR_SESSION).
+    getMe: () => req("GET", "/api/me"),
+    // GET /api/branches — { branches: [{ id, name, code, is_active, ... }] }
+    // The bridge maps local branch ids to TARGET branch ids by name;
+    // the pull leg needs the target branch id for stock.
+    getBranches: () => req("GET", "/api/branches"),
     // GET /api/menu/items — { items: [{ id, category_id, name, price_paisa, is_available, variants: [{id,name,price_paisa,price_delta_paisa}], ... }] }
     getMenuItems: () => req("GET", "/api/menu/items"),
     // GET /api/inventory/stock?branchId=… — { stock: [{ingredient_id, ..., stock_value_paisa, low_stock}], by_section, total_value_paisa }
