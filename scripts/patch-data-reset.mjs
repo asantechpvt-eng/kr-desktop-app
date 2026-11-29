@@ -8,21 +8,39 @@
 //   1. POST /api/desktop/data-reset  — preview (dry-run counts)
 //      + reset (pg_dump backup FIRST — if the backup fails the
 //      reset does not run — then one FK-safe delete transaction
-//      + a data_reset_log row). Owner role only.
+//      + a data_reset_log row). Roles: DATA_RESET_ROLES (owner
+//      order, Nov 30 2026 — manager + cashier must also have
+//      the order-reset option). A reset additionally needs the
+//      typed RESET confirmation + the acting user's OWN PIN
+//      (retail pattern); preview needs neither.
 //   2. GET/POST /api/desktop/month-closing — month list with
 //      summaries (stored for closed months, live-computed for
-//      open ones) + close a past month. Owner role only.
+//      open ones) + close a past month. Owner role only
+//      (unchanged by the Nov 30 roles widening).
 //   3. GET/POST /api/desktop/backup — Backup + Import (owner,
 //      Nov 29 2026): full pg_dump backups + per-month SQL
 //      exports of the transactional rows, a backup list, and
 //      restore/import with an automatic safety backup of the
-//      current state first. Owner role only.
+//      current state first. Same DATA_RESET_ROLES gate as the
+//      reset (whoever can reset can undo it); a restore also
+//      needs the acting user's OWN PIN. Creating a backup is
+//      non-destructive and needs no PIN.
 //   4. Settings cards DesktopDataResetCard (clarity pass:
 //      steps, one-liners, never-deleted safety line, "Orders
 //      history only" preset) + DesktopBackupCard +
 //      DesktopMonthClosingCard (render nothing in a normal
-//      browser — window.__TAURI__ exists only in the shell —
-//      and nothing for non-owner roles).
+//      browser — window.__TAURI__ exists only in the shell).
+//      The reset + backup cards show for DATA_RESET_ROLES;
+//      the month-closing card stays owner-only.
+//   5. lib/desktop-data-reset-roles.ts — the one shared
+//      DATA_RESET_ROLES constant every gate above uses, so
+//      card visibility, preview, reset, backup list and
+//      restore can never disagree (retail pattern).
+//   6. /data-reset page + sidebar entry (owner order, Nov 30
+//      2026): the cashier cannot open full Settings, so the
+//      reset + backup cards also live on their own page —
+//      the /printers pattern. Owner + manager reach the same
+//      cards in Settings as before.
 //
 // Closed-month lock: a day/range reset overlapping a closed
 // month is REFUSED; an "Everything" reset wipes everything
@@ -49,6 +67,79 @@ const resetCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopDa
 const monthCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopMonthClosingCard.tsx");
 const backupRouteFile = join(posRepo, "apps", "app", "app", "api", "desktop", "backup", "route.ts");
 const backupCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopBackupCard.tsx");
+const rolesLibFile = join(posRepo, "apps", "app", "lib", "desktop-data-reset-roles.ts");
+const dataResetPageFile = join(posRepo, "apps", "app", "app", "data-reset", "page.tsx");
+const appShellFile = join(posRepo, "apps", "app", "app", "components", "AppShell.tsx");
+
+const ROLES_LIB = `// Desktop Data Reset roles (owner order, Nov 30 2026: "manager
+// k pas or cashier k pas dono pas order reset ka option hona
+// chahye" — the manager AND the cashier must also have the
+// order-reset option).
+//
+// ONE shared list for every Data Reset surface — Settings card
+// visibility, POST /api/desktop/data-reset (preview + reset),
+// GET /api/desktop/backup (list), POST /api/desktop/backup
+// (create + restore), and the /data-reset page — so the gates
+// can never disagree (the retail pattern). Month Closing keeps
+// its own owner-only gate and does NOT use this list.
+//
+// "manager" is the KKR manager's actual DB role (Maroof Saab);
+// "supervisor" is kept alongside it (the retail manager's DB
+// role name) so a supervisor-role user is never locked out.
+// The typed RESET confirmation + the acting user's OWN PIN
+// (verifyOwnPin) are separate, per-action checks in the routes.
+// Injected at build time by scripts/patch-data-reset.mjs
+// (kr-desktop-app repo). Live never carries this file.
+
+export const DATA_RESET_ROLES = [
+  "owner",
+  "supervisor",
+  "manager",
+  "cashier",
+] as const;
+`;
+
+const DATA_RESET_PAGE = `import { redirect } from "next/navigation";
+import { requireAdminSession } from "@/lib/guard";
+import { sessionRole } from "@/lib/api";
+import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
+import DesktopDataResetCard from "../settings/DesktopDataResetCard";
+import DesktopBackupCard from "../settings/DesktopBackupCard";
+
+export const dynamic = "force-dynamic";
+
+// Desktop-only Data Reset page (owner order, Nov 30 2026): the
+// cashier cannot open full Settings, so the Data Reset +
+// Backup cards also live here — the /printers pattern (a
+// narrow page for a narrow capability, no full Settings
+// access). Owner + manager reach the same cards in Settings.
+// The cards render nothing outside the desktop shell, and the
+// APIs enforce the same role gate. Injected at build time by
+// scripts/patch-data-reset.mjs (kr-desktop-app repo). Live
+// never carries this page.
+
+export default async function DataResetPage() {
+  const session = await requireAdminSession();
+  const role = await sessionRole(session);
+  if (!role || !(DATA_RESET_ROLES as readonly string[]).includes(role)) {
+    redirect("/");
+  }
+  return (
+    <main className="w-full space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight text-ink">
+          Data Reset
+        </h1>
+        <p className="mt-1 text-sm text-muted">
+          Delete old history safely — a full backup is always taken first.
+        </p>
+      </div>
+      <DesktopDataResetCard role={role} />
+      <DesktopBackupCard role={role} />
+    </main>
+  );
+}
+`;
 
 const RESET_ROUTE = `import { NextResponse } from "next/server";
 import { execFile } from "node:child_process";
@@ -65,15 +156,22 @@ import {
   requireSession,
   unauthorized,
 } from "@/lib/api";
+import { verifyOwnPin } from "@/lib/pin";
+import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 
 export const dynamic = "force-dynamic";
 
 // Desktop-only Data Reset (KKR Desktop POS shell; owner, Nov 29).
 // POST { action: "preview" | "reset", categories: [...],
-//        range: { kind: "day" | "range" | "total", from?, to? } }
+//        range: { kind: "day" | "range" | "total", from?, to? },
+//        confirm?: "RESET", pin?: string }
 //
 // Safety contract:
-//   * Owner role only (API + UI).
+//   * DATA_RESET_ROLES only (owner + supervisor + manager +
+//     cashier — owner order, Nov 30 2026), API + UI.
+//   * A reset additionally needs the typed RESET confirmation
+//     and the acting user's OWN PIN (verifyOwnPin — no other
+//     person's PIN verifies). Preview is read-only: no PIN.
 //   * A pg_dump backup is taken BEFORE any delete; if the backup
 //     fails the reset does NOT run. Last 7 backups are kept in
 //     DESKTOP_BACKUP_DIR (shell-provided app-data folder).
@@ -201,11 +299,29 @@ function overlappingClosedMonth(
 }
 
 function parseBody(body: Record<string, unknown>):
-  | { action: "preview" | "reset"; categories: CategoryKey[]; range: ResetRange }
+  | {
+      action: "preview" | "reset";
+      categories: CategoryKey[];
+      range: ResetRange;
+      pin: string | null;
+    }
   | { error: string } {
   const action = body.action;
   if (action !== "preview" && action !== "reset") {
     return { error: "action must be preview or reset" };
+  }
+  // A reset needs the typed RESET confirmation + a PIN (shape
+  // only here — the PIN itself is verified against the acting
+  // user's own pin_hash in the handler). Preview needs neither.
+  let pin: string | null = null;
+  if (action === "reset") {
+    if (body.confirm !== "RESET") {
+      return { error: "Type RESET to confirm the data reset" };
+    }
+    if (typeof body.pin !== "string" || !/^\\d{4,6}$/.test(body.pin)) {
+      return { error: "Enter your PIN to confirm the data reset" };
+    }
+    pin = body.pin;
   }
   const rawCats = body.categories;
   if (!Array.isArray(rawCats) || rawCats.length === 0) {
@@ -242,16 +358,16 @@ function parseBody(body: Record<string, unknown>):
     if (!from || !DATE_RE.test(from)) {
       return { error: "Pick the day to reset" };
     }
-    return { action, categories, range: { kind, from, to: from } };
+    return { action, categories, range: { kind, from, to: from }, pin };
   }
   if (kind === "range") {
     if (!from || !to || !DATE_RE.test(from) || !DATE_RE.test(to)) {
       return { error: "Pick both dates" };
     }
     if (from > to) return { error: "From date is after To date" };
-    return { action, categories, range: { kind, from, to } };
+    return { action, categories, range: { kind, from, to }, pin };
   }
-  return { action, categories, range: { kind, from: null, to: null } };
+  return { action, categories, range: { kind, from: null, to: null }, pin };
 }
 
 function resolvePgDump(): string {
@@ -468,14 +584,26 @@ async function runDeletes(
 export async function POST(req: Request) {
   const session = await requireSession();
   if (!session) return unauthorized();
-  const denied = await requireRole(session, ["owner"]);
+  const denied = await requireRole(session, [...DATA_RESET_ROLES]);
   if (denied) return denied;
 
   const body = await readJson(req);
   if (!body) return badRequest("Invalid JSON body");
   const parsed = parseBody(body);
   if ("error" in parsed) return badRequest(parsed.error);
-  const { action, categories, range } = parsed;
+  const { action, categories, range, pin } = parsed;
+
+  // A reset needs the acting user's OWN PIN (owner order,
+  // Nov 30 2026 — retail pattern). Checked before anything
+  // else runs; a wrong PIN changes nothing.
+  if (action === "reset") {
+    const approver = await withTenant(session.tenantId, (client) =>
+      verifyOwnPin(client, session.userId, pin as string),
+    );
+    if (!approver) {
+      return NextResponse.json({ error: "Incorrect PIN" }, { status: 401 });
+    }
+  }
 
   const closedMonths = await withTenant(session.tenantId, (client) =>
     closedMonthsOf(client as unknown as Client),
@@ -878,8 +1006,10 @@ const RESET_CARD = `"use client";
 // exact row counts, then confirm. A full pg_dump backup is
 // taken before anything is deleted; closed months are never
 // touched. Master data (recipes, menu, items, users, settings)
-// is never deleted. Owner role only; renders nothing in a
-// normal browser. Injected at build time by
+// is never deleted. DATA_RESET_ROLES only (owner order,
+// Nov 30 2026 — manager + cashier too); renders nothing in a
+// normal browser. A reset needs the typed RESET confirmation
+// + the acting user's own PIN. Injected at build time by
 // scripts/patch-data-reset.mjs (kr-desktop-app repo).
 //
 // Clarity pass (owner, Nov 29 2026 — "data reset ka option sy
@@ -889,6 +1019,7 @@ const RESET_CARD = `"use client";
 // preview lines. Same safety behaviour as before.
 
 import { useEffect, useState } from "react";
+import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 
 const CATEGORIES: { key: string; label: string; hint: string }[] = [
   {
@@ -964,6 +1095,8 @@ export default function DesktopDataResetCard({
   const [to, setTo] = useState("");
   const [preview, setPreview] = useState<PreviewResult | null>(null);
   const [confirmChecked, setConfirmChecked] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [result, setResult] = useState<ResetResult | null>(null);
@@ -974,13 +1107,21 @@ export default function DesktopDataResetCard({
     );
   }, []);
 
-  if (!isDesktop || role !== "owner") return null;
+  if (
+    !isDesktop ||
+    role === null ||
+    !(DATA_RESET_ROLES as readonly string[]).includes(role)
+  ) {
+    return null;
+  }
 
   const allSelected = selected.length === CATEGORIES.length;
   const clearPreview = () => {
     setPreview(null);
     setResult(null);
     setConfirmChecked(false);
+    setConfirmText("");
+    setPin("");
   };
   const toggle = (key: string) => {
     clearPreview();
@@ -1009,6 +1150,7 @@ export default function DesktopDataResetCard({
         : rangeKind === "range"
           ? { kind: "range", from, to }
           : { kind: "total" },
+    ...(action === "reset" ? { confirm: confirmText, pin } : {}),
   });
 
   const call = async (action: "preview" | "reset") => {
@@ -1036,11 +1178,13 @@ export default function DesktopDataResetCard({
         setResult(data as unknown as ResetResult);
         setPreview(null);
         setConfirmChecked(false);
+        setConfirmText("");
       }
     } catch {
       setMsg("Could not reach the till server. Please try again.");
     } finally {
       setBusy(false);
+      if (action === "reset") setPin("");
     }
   };
 
@@ -1215,10 +1359,45 @@ export default function DesktopDataResetCard({
             I understand this permanently deletes the selected data. A full
             backup is taken first.
           </label>
+          <div className="mt-3 flex flex-wrap items-end gap-3">
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold text-ink">
+                Type RESET to confirm
+              </span>
+              <input
+                value={confirmText}
+                onChange={(e) => setConfirmText(e.target.value)}
+                placeholder="RESET"
+                autoComplete="off"
+                aria-label="Type RESET to confirm"
+                className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold text-ink">
+                Your PIN
+              </span>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={pin}
+                onChange={(e) => setPin(e.target.value)}
+                placeholder="PIN"
+                autoComplete="off"
+                aria-label="Your PIN"
+                className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+              />
+            </label>
+          </div>
           <button
             type="button"
             onClick={() => void call("reset")}
-            disabled={busy || !confirmChecked}
+            disabled={
+              busy ||
+              !confirmChecked ||
+              confirmText !== "RESET" ||
+              !/^\\d{4,6}$/.test(pin)
+            }
             className="mt-3 rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
           >
             Delete permanently
@@ -1526,6 +1705,8 @@ import {
   requireSession,
   unauthorized,
 } from "@/lib/api";
+import { verifyOwnPin } from "@/lib/pin";
+import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -1537,10 +1718,15 @@ export const dynamic = "force-dynamic";
 // GET  -> list backup files in DESKTOP_BACKUP_DIR.
 // POST { action: "create", scope: "full" }
 // POST { action: "create", scope: "month", month: "YYYY-MM" }
-// POST { action: "restore", file: "<name>", confirm: true }
+// POST { action: "restore", file: "<name>", confirm: true,
+//        pin: string }
 //
 // Safety contract:
-//   * Owner role only (API + UI).
+//   * DATA_RESET_ROLES only (owner + supervisor + manager +
+//     cashier — owner order, Nov 30 2026: whoever can reset
+//     can also undo it), API + UI.
+//   * A restore additionally needs the acting user's OWN PIN
+//     (verifyOwnPin). Creating a backup needs no PIN.
 //   * Before ANY restore, the CURRENT state is backed up first
 //     (full pg_dump, kkr-backup-before-restore-*); if that
 //     backup fails the restore does NOT run.
@@ -1966,7 +2152,7 @@ async function logBackup(
 export async function GET() {
   const session = await requireSession();
   if (!session) return unauthorized();
-  const denied = await requireRole(session, ["owner"]);
+  const denied = await requireRole(session, [...DATA_RESET_ROLES]);
   if (denied) return denied;
   const backups = await listBackups();
   return NextResponse.json({ ok: true, backups });
@@ -1975,7 +2161,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await requireSession();
   if (!session) return unauthorized();
-  const denied = await requireRole(session, ["owner"]);
+  const denied = await requireRole(session, [...DATA_RESET_ROLES]);
   if (denied) return denied;
 
   const body = await readJson(req);
@@ -2046,6 +2232,19 @@ export async function POST(req: Request) {
     const file = typeof body.file === "string" ? body.file : "";
     if (body.confirm !== true) {
       return badRequest("Restore needs confirm: true — nothing was changed.");
+    }
+    // A restore needs the acting user's OWN PIN (owner order,
+    // Nov 30 2026 — retail pattern). Checked before the
+    // safety backup; a wrong PIN changes nothing.
+    const pin = body.pin;
+    if (typeof pin !== "string" || !/^\\d{4,6}$/.test(pin)) {
+      return badRequest("Enter your PIN to restore the data");
+    }
+    const approver = await withTenant(session.tenantId, (client) =>
+      verifyOwnPin(client, session.userId, pin),
+    );
+    if (!approver) {
+      return NextResponse.json({ error: "Incorrect PIN" }, { status: 401 });
     }
     const full = safeBackupPath(file);
     if (!full || !existsSync(full)) {
@@ -2179,12 +2378,15 @@ const BACKUP_CARD = `"use client";
 // card in Settings (owner, Nov 29 2026) — make a backup (all
 // time, or one month), see every backup with its date + size,
 // and import/restore any of them. Before any restore the app
-// automatically backs up the current data first. Owner role
-// only; renders nothing in a normal browser. Injected at
-// build time by scripts/patch-data-reset.mjs (kr-desktop-app
-// repo).
+// automatically backs up the current data first.
+// DATA_RESET_ROLES only (owner order, Nov 30 2026 — whoever
+// can reset can also undo it); a restore needs the acting
+// user's own PIN. Renders nothing in a normal browser.
+// Injected at build time by scripts/patch-data-reset.mjs
+// (kr-desktop-app repo).
 
 import { useCallback, useEffect, useState } from "react";
+import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 
 interface BackupEntry {
   file: string;
@@ -2214,6 +2416,7 @@ export default function DesktopBackupCard({ role }: { role: string | null }) {
   const [backups, setBackups] = useState<BackupEntry[] | null>(null);
   const [confirming, setConfirming] = useState("");
   const [confirmChecked, setConfirmChecked] = useState(false);
+  const [restorePin, setRestorePin] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [okMsg, setOkMsg] = useState("");
@@ -2240,10 +2443,22 @@ export default function DesktopBackupCard({ role }: { role: string | null }) {
       (window as unknown as { __TAURI__?: unknown }).__TAURI__,
     );
     setIsDesktop(desktop);
-    if (desktop && role === "owner") void load();
+    if (
+      desktop &&
+      role !== null &&
+      (DATA_RESET_ROLES as readonly string[]).includes(role)
+    ) {
+      void load();
+    }
   }, [load, role]);
 
-  if (!isDesktop || role !== "owner") return null;
+  if (
+    !isDesktop ||
+    role === null ||
+    !(DATA_RESET_ROLES as readonly string[]).includes(role)
+  ) {
+    return null;
+  }
 
   const post = async (payload: Record<string, unknown>) => {
     const res = await fetch("/api/desktop/backup", {
@@ -2287,7 +2502,12 @@ export default function DesktopBackupCard({ role }: { role: string | null }) {
     setMsg("");
     setOkMsg("");
     try {
-      const data = await post({ action: "restore", file, confirm: true });
+      const data = await post({
+        action: "restore",
+        file,
+        confirm: true,
+        pin: restorePin,
+      });
       const inserted =
         typeof data.inserted === "number"
           ? " " + data.inserted.toLocaleString("en-PK") + " rows brought back."
@@ -2308,6 +2528,7 @@ export default function DesktopBackupCard({ role }: { role: string | null }) {
       setMsg(e instanceof Error ? e.message : "Could not restore the backup.");
     } finally {
       setBusy(false);
+      setRestorePin("");
     }
   };
 
@@ -2418,11 +2639,30 @@ export default function DesktopBackupCard({ role }: { role: string | null }) {
                   I understand. Back up my current data first, then{" "}
                   {b.scope === "month" ? "import" : "restore"} this backup.
                 </label>
+                <label className="mt-3 block">
+                  <span className="mb-1 block text-sm font-semibold text-ink">
+                    Your PIN
+                  </span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={restorePin}
+                    onChange={(e) => setRestorePin(e.target.value)}
+                    placeholder="PIN"
+                    autoComplete="off"
+                    aria-label="Your PIN"
+                    className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+                  />
+                </label>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => void restore(b.file)}
-                    disabled={busy || !confirmChecked}
+                    disabled={
+                      busy ||
+                      !confirmChecked ||
+                      !/^\\d{4,6}$/.test(restorePin)
+                    }
                     className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
                   >
                     {b.scope === "month" ? "Import now" : "Restore now"}
@@ -2490,6 +2730,7 @@ function fileDone(file, marker) {
 }
 
 let settings = read(settingsFile);
+let appShell = read(appShellFile);
 
 const settingsDone = settings.includes("DesktopDataResetCard");
 const backupSettingsDone = settings.includes("DesktopBackupCard");
@@ -2503,17 +2744,36 @@ const resetCardCurrent = fileDone(resetCardFile, "Orders history only");
 const monthCardDone = fileDone(monthCardFile, "desktop-month-closing");
 const backupRouteDone = fileDone(backupRouteFile, "desktop.backup_create");
 const backupCardDone = fileDone(backupCardFile, "desktop-backup");
+// Roles widening (owner order, Nov 30 2026): manager + cashier
+// get Data Reset too, behind type-RESET + own PIN. Files from
+// the older version of this script are ours — overwrite them
+// with the widened versions when the currency markers are
+// missing. Month closing files are NOT part of this widening.
+const rolesLibDone = fileDone(rolesLibFile, "DATA_RESET_ROLES");
+const dataResetPageDone = fileDone(dataResetPageFile, "DataResetPage");
+const resetRouteCurrent = fileDone(resetRouteFile, "verifyOwnPin");
+const backupRouteCurrent = fileDone(backupRouteFile, "verifyOwnPin");
+const resetCardRolesCurrent = fileDone(resetCardFile, "Type RESET to confirm");
+const backupCardCurrent = fileDone(backupCardFile, "restorePin");
+const appShellDone = appShell.includes('"/data-reset"');
 
 if (
   settingsDone &&
   backupSettingsDone &&
   resetRouteDone &&
+  resetRouteCurrent &&
   monthRouteDone &&
   resetCardDone &&
   resetCardCurrent &&
+  resetCardRolesCurrent &&
   monthCardDone &&
   backupRouteDone &&
-  backupCardDone
+  backupRouteCurrent &&
+  backupCardDone &&
+  backupCardCurrent &&
+  rolesLibDone &&
+  dataResetPageDone &&
+  appShellDone
 ) {
   console.log("Data reset + month closing + backup patches already present — skipped.");
   process.exit(0);
@@ -2525,6 +2785,8 @@ for (const [file, done, label] of [
   [monthCardFile, monthCardDone, "month closing card"],
   [backupRouteFile, backupRouteDone, "backup route"],
   [backupCardFile, backupCardDone, "backup card"],
+  [rolesLibFile, rolesLibDone, "data reset roles lib"],
+  [dataResetPageFile, dataResetPageDone, "data reset page"],
 ]) {
   if (existsSync(file) && !done) {
     console.error(
@@ -2563,6 +2825,35 @@ if (!settingsDone) {
   }
 }
 
+// Sidebar entry for the /data-reset page (owner order,
+// Nov 30 2026): the cashier cannot open full Settings, so
+// Data Reset gets its own nav entry — the /printers pattern.
+// Anchored on the Printers nav line + its NAV_ROLES line.
+const NAV_ITEM_ANCHOR = `  { href: "/printers", label: "Printers", icon: IconSettings },`;
+const NAV_ITEM_NEW = `  { href: "/printers", label: "Printers", icon: IconSettings },
+  // Desktop-only Data Reset (owner order, Nov 30 2026): the
+  // cashier cannot open full Settings, so the reset + backup
+  // cards also live on their own page — the /printers
+  // pattern. The page + APIs gate DATA_RESET_ROLES.
+  { href: "/data-reset", label: "Data Reset", icon: IconSettings },`;
+const NAV_ROLES_ANCHOR = `  "/printers": ["owner", "supervisor", "manager", "cashier"],`;
+const NAV_ROLES_NEW = `  "/printers": ["owner", "supervisor", "manager", "cashier"],
+  "/data-reset": ["owner", "supervisor", "manager", "cashier"],`;
+if (!appShellDone) {
+  for (const [name, anchor] of [
+    ["AppShell nav item anchor", NAV_ITEM_ANCHOR],
+    ["AppShell nav roles anchor", NAV_ROLES_ANCHOR],
+  ]) {
+    const n = count(appShell, anchor);
+    if (n !== 1) {
+      console.error(
+        `PATCH FAILED: expected exactly 1 match of the ${name}, found ${n}. Upstream changed — review manually.`,
+      );
+      process.exit(1);
+    }
+  }
+}
+
 if (!settingsDone) {
   settings = settings.replace(SETTINGS_IMPORT_ANCHOR, SETTINGS_IMPORT_NEW);
   settings = settings.replace(SETTINGS_USE_ANCHOR, SETTINGS_USE_NEW);
@@ -2574,7 +2865,12 @@ if (!settingsDone) {
   writeFileSync(settingsFile, settings);
   console.log("Backup card wired into Settings page.");
 }
-if (!resetRouteDone) {
+if (!rolesLibDone) {
+  mkdirSync(dirname(rolesLibFile), { recursive: true });
+  writeFileSync(rolesLibFile, ROLES_LIB);
+  console.log("Data reset roles lib written.");
+}
+if (!resetRouteDone || !resetRouteCurrent) {
   mkdirSync(dirname(resetRouteFile), { recursive: true });
   writeFileSync(resetRouteFile, RESET_ROUTE);
   console.log("Data reset API route written.");
@@ -2584,12 +2880,12 @@ if (!monthRouteDone) {
   writeFileSync(monthRouteFile, MONTH_ROUTE);
   console.log("Month closing API route written.");
 }
-if (!backupRouteDone) {
+if (!backupRouteDone || !backupRouteCurrent) {
   mkdirSync(dirname(backupRouteFile), { recursive: true });
   writeFileSync(backupRouteFile, BACKUP_ROUTE);
   console.log("Backup API route written.");
 }
-if (!resetCardDone || !resetCardCurrent) {
+if (!resetCardDone || !resetCardCurrent || !resetCardRolesCurrent) {
   writeFileSync(resetCardFile, RESET_CARD);
   console.log("DesktopDataResetCard.tsx written.");
 }
@@ -2597,8 +2893,19 @@ if (!monthCardDone) {
   writeFileSync(monthCardFile, MONTH_CARD);
   console.log("DesktopMonthClosingCard.tsx written.");
 }
-if (!backupCardDone) {
+if (!backupCardDone || !backupCardCurrent) {
   writeFileSync(backupCardFile, BACKUP_CARD);
   console.log("DesktopBackupCard.tsx written.");
+}
+if (!dataResetPageDone) {
+  mkdirSync(dirname(dataResetPageFile), { recursive: true });
+  writeFileSync(dataResetPageFile, DATA_RESET_PAGE);
+  console.log("Data reset page written.");
+}
+if (!appShellDone) {
+  appShell = appShell.replace(NAV_ITEM_ANCHOR, NAV_ITEM_NEW);
+  appShell = appShell.replace(NAV_ROLES_ANCHOR, NAV_ROLES_NEW);
+  writeFileSync(appShellFile, appShell);
+  console.log("Data Reset sidebar entry wired into AppShell.");
 }
 console.log("Data reset + month closing + backup patches done.");
