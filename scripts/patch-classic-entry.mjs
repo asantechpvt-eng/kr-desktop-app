@@ -770,7 +770,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-panel py-0 pl-20 pr-3 shadow-md"`,
-    `className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-line3 bg-panel py-1.5 pl-20 pr-3"`,
+    `className="flex shrink-0 flex-nowrap items-center [justify-content:safe_center] gap-1 overflow-x-auto border-t border-line3 bg-panel py-1.5 pl-20 pr-3"`,
     1,
   ],
   // Bill grid: defined panel — full-strength border + panel
@@ -1811,7 +1811,7 @@ function CashierMenu({`,
   [
     classicFile,
     `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line bg-panel px-3 py-1.5 \${GRID_COLS}\`}`,
-    `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line3 bg-inset px-3 py-1 \${GRID_COLS}\`}`,
+    `className={\`grid sticky top-0 z-10 min-w-[936px] items-center gap-2 border-b border-line3 bg-inset px-3 py-1 \${GRID_COLS}\`}`,
     1,
   ],
   [
@@ -2105,11 +2105,17 @@ function CashierMenu({`,
     1,
   ],
   // Bill grid: a Code column after Sr# (the same code the Code
-  // field accepts). GRID_COLS is the desktop-ui output.
+  // field accepts). GRID_COLS is the desktop-ui output. The
+  // ITEM track keeps a 180px floor (item 38, owner Nov 29
+  // 2026): at a narrow window the column used to collapse to
+  // ~1 character and names stacked letter-by-letter. With the
+  // floor (and the header/rows' min-w-[936px] below) the grid
+  // scrolls horizontally inside its own scroller instead —
+  // names stay readable and are never truncated.
   [
     classicFile,
     `"grid-cols-[40px_minmax(0,1fr)_112px_96px_104px_104px_124px_32px]";`,
-    `"grid-cols-[40px_56px_minmax(0,1fr)_112px_96px_104px_104px_124px_32px]";`,
+    `"grid-cols-[40px_56px_minmax(180px,1fr)_112px_96px_104px_104px_124px_32px]";`,
     1,
   ],
   [
@@ -2231,7 +2237,7 @@ function CashierMenu({`,
   [
     classicFile,
     `cursor-pointer items-start gap-2 px-3 py-1.5`,
-    `cursor-pointer items-center gap-2 px-3 py-0`,
+    `cursor-pointer items-center gap-2 px-3 py-0 min-w-[936px]`,
     1,
   ],
   [

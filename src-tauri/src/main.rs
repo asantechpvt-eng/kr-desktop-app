@@ -71,6 +71,75 @@ fn no_window(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Suppress Windows OS error dialogs for this process and its
+/// children (owner, Nov 29 2026 — item 40): during Windows
+/// session teardown a sidecar that fails to start (pg_ctl.exe,
+/// 0xc0000142 DLL init failure) made Windows show an
+/// "Application Error" dialog and flag this app as preventing
+/// shutdown. With these modes set, a failing child simply
+/// exits — no dialog, no block. Children inherit the mode.
+#[cfg(windows)]
+fn suppress_error_dialogs() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetErrorMode(mode: u32) -> u32;
+    }
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    const SEM_NOGPFAULTERRORBOX: u32 = 0x0002;
+    const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    }
+}
+
+#[cfg(not(windows))]
+fn suppress_error_dialogs() {}
+
+/// Last-resort Postgres stop without spawning pg_ctl (item 40):
+/// terminate the postmaster directly by the PID in
+/// postmaster.pid. Used when pg_ctl cannot even start (Windows
+/// session teardown) or does not finish in time. Postgres is
+/// crash-safe — it recovers via WAL on next start, so a hard
+/// kill at shutdown is acceptable and standard.
+#[cfg(windows)]
+fn terminate_postgres(data_dir: &PathBuf) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn TerminateProcess(handle: *mut std::ffi::c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    let pid_file = data_dir.join("postmaster.pid");
+    let Ok(contents) = std::fs::read_to_string(&pid_file) else {
+        return; // no server running — nothing to terminate
+    };
+    let Some(pid) = contents
+        .lines()
+        .next()
+        .and_then(|line| line.trim().parse::<u32>().ok())
+    else {
+        return;
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+            log(&format!(
+                "Postgres postmaster (pid {pid}) terminated directly (pg_ctl unavailable)"
+            ));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn terminate_postgres(_data_dir: &PathBuf) {}
+
 // ---------------------------------------------------------------------------
 // Config (env overrides, then defaults). Ports are loopback-only by design.
 // ---------------------------------------------------------------------------
@@ -439,16 +508,55 @@ fn stop_postgres(app: &AppHandle, state: &State<AppState>) {
     let Some(data_dir) = data_dir else { return };
     let pg_ctl = resource(app, "postgres/bin/pg_ctl.exe");
     if !pg_ctl.exists() {
+        terminate_postgres(&data_dir);
         return;
     }
-    log("Stopping Postgres (pg_ctl stop -m fast)");
+    // Bounded graceful stop (item 40, owner Nov 29 2026): the
+    // old `.status()` with `-t 30` could block Windows shutdown
+    // for up to 30s, and during session teardown pg_ctl itself
+    // failed to start (0xc0000142) and surfaced an OS dialog.
+    // Now: spawn + poll with a short deadline; if pg_ctl cannot
+    // start or does not finish in time, terminate the
+    // postmaster directly (WAL recovery makes that safe). A
+    // normal tray Exit still gets the graceful fast stop,
+    // which completes in well under a second.
+    log("Stopping Postgres (pg_ctl stop -m fast, bounded)");
     let mut cmd = Command::new(&pg_ctl);
-    let _ = no_window(&mut cmd)
-        .args(["stop", "-D", &data_dir.to_string_lossy(), "-m", "fast", "-t", "30"])
+    let spawned = no_window(&mut cmd)
+        .args(["stop", "-D", &data_dir.to_string_lossy(), "-m", "fast", "-t", "5"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) => return, // stopped (or was not running)
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            log("pg_ctl stop timed out — terminating postmaster directly");
+                            let _ = child.kill();
+                            terminate_postgres(&data_dir);
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(_) => {
+                        terminate_postgres(&data_dir);
+                        return;
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            log(&format!(
+                "pg_ctl could not start ({e}) — terminating postmaster directly"
+            ));
+            terminate_postgres(&data_dir);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,9 +1115,9 @@ fn shutdown_sidecars_bounded(app: &AppHandle, timeout: Duration) {
         let _ = tx.send(());
     });
     match rx.recv_timeout(timeout) {
-        Ok(()) => log("Sidecars stopped — proceeding with update install"),
+        Ok(()) => log("Sidecars stopped"),
         Err(_) => {
-            log("Sidecar shutdown timed out — proceeding (installer kills leftovers)")
+            log("Sidecar shutdown timed out — proceeding anyway (leftovers are killed / WAL-recovered)")
         }
     }
 }
@@ -1835,6 +1943,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 // ---------------------------------------------------------------------------
 
 fn main() {
+    // Item 40 (owner, Nov 29 2026): never let a sidecar failure
+    // surface a Windows error dialog or block shutdown.
+    suppress_error_dialogs();
     let builder = tauri::Builder::default()
         // One instance only: a second launch must focus the running app,
         // never start a second set of sidecars (the second Node dies with
@@ -1981,7 +2092,12 @@ fn main() {
         .expect("error while building KKR Desktop POS");
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
-            shutdown_sidecars(app_handle);
+            // Item 40 (owner, Nov 29 2026): the exit path is
+            // hard-bounded so this app can never block Windows
+            // shutdown; a graceful stop normally finishes in
+            // well under a second, and anything left over is
+            // WAL-recovered on next start.
+            shutdown_sidecars_bounded(app_handle, Duration::from_secs(8));
         }
     });
 }

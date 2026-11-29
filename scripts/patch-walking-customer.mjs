@@ -16,6 +16,14 @@
 // are untouched. A resumed order keeps its own customer (the
 // resume path still clears the capture).
 //
+// Server half (audit FINDING-2, Nov 29): POST /api/customers
+// deduped by phone only, so the phone-less "Walking Customer"
+// capture inserted a NEW customer row on every paid walk-in
+// bill. A name-only create now resolves to the existing
+// same-name, no-phone customer (answered in the create shape,
+// 201, so convertCapturedCustomer attaches it unchanged);
+// the phone-given path is untouched.
+//
 // Desktop builds only — the live web POS is never patched.
 //
 // Usage: node scripts/patch-walking-customer.mjs <pos-repo-dir>
@@ -26,6 +34,7 @@ import { join } from "node:path";
 
 const posRepo = process.argv[2] || "pos-repo";
 const tillFile = join(posRepo, "apps", "app", "app", "till", "TillApp.tsx");
+const customersRouteFile = join(posRepo, "apps", "app", "app", "api", "customers", "route.ts");
 
 const DEFAULT = `{ name: "Walking Customer", phone: "" }`;
 
@@ -69,16 +78,72 @@ const EDITS = [
   ],
 ];
 
+// Server half (audit FINDING-2, Nov 29): POST /api/customers —
+// a name-only create (no phone) resolves to the existing
+// same-name, no-phone customer instead of inserting a
+// duplicate row on every paid walk-in bill. Answered in the
+// create shape (201 { customer }) so the till's
+// convertCapturedCustomer attaches it unchanged; the
+// phone-given 409 path above is untouched.
+const ROUTE_EDITS = [
+  [
+    `    if (normalized) {
+      const existing = await client.query(
+        \`SELECT \${CUSTOMER_COLUMNS} FROM customers c
+        WHERE c.phone_normalized = $1 AND c.merged_into_id IS NULL\`,
+        [normalized],
+      );
+      if (existing.rows[0]) {
+        return { conflict: existing.rows[0] } as const;
+      }
+    }`,
+    `    if (normalized) {
+      const existing = await client.query(
+        \`SELECT \${CUSTOMER_COLUMNS} FROM customers c
+        WHERE c.phone_normalized = $1 AND c.merged_into_id IS NULL\`,
+        [normalized],
+      );
+      if (existing.rows[0]) {
+        return { conflict: existing.rows[0] } as const;
+      }
+    }
+    // Desktop (owner, Nov 29 2026): a name-only create (no
+    // phone) resolves to the existing same-name, no-phone
+    // customer instead of inserting a duplicate row. The
+    // desktop till defaults every fresh bill's customer name
+    // to "Walking Customer" (no phone) and creates it at pay
+    // time — without this, every paid walk-in bill added
+    // another "Walking Customer" row. The existing record
+    // answers in the create shape (201), so the till attaches
+    // it exactly like a fresh create. The phone-given path
+    // above is unchanged.
+    if (!normalized) {
+      const existing = await client.query(
+        \`SELECT \${CUSTOMER_COLUMNS} FROM customers c
+        WHERE lower(btrim(c.name)) = lower(btrim($1))
+          AND c.phone_normalized IS NULL AND c.merged_into_id IS NULL
+        ORDER BY c.created_at LIMIT 1\`,
+        [name],
+      );
+      if (existing.rows[0]) {
+        return { customer: existing.rows[0] } as const;
+      }
+    }`,
+  ],
+];
+
 let src;
+let routeSrc;
 try {
   src = readFileSync(tillFile, "utf8").replace(/\r\n/g, "\n");
+  routeSrc = readFileSync(customersRouteFile, "utf8").replace(/\r\n/g, "\n");
 } catch (e) {
-  console.error(`PATCH FAILED: cannot read ${tillFile}: ${e.message}`);
+  console.error(`PATCH FAILED: cannot read a target file: ${e.message}`);
   process.exit(1);
 }
 
-if (src.includes("Walking Customer")) {
-  console.log("Walking Customer default already present — skipped.");
+if (routeSrc.includes("lower(btrim(c.name))")) {
+  console.log("Walking Customer default + name-only dedupe already present — skipped.");
   process.exit(0);
 }
 
@@ -91,8 +156,21 @@ for (const [find] of EDITS) {
     process.exit(1);
   }
 }
+for (const [find] of ROUTE_EDITS) {
+  const count = routeSrc.split(find).length - 1;
+  if (count !== 1) {
+    console.error(
+      `PATCH FAILED: anchor found ${count}x (expected 1x) in customers route: ${find.slice(0, 90)}...`,
+    );
+    process.exit(1);
+  }
+}
 for (const [find, replace] of EDITS) {
   src = src.split(find).join(replace);
 }
+for (const [find, replace] of ROUTE_EDITS) {
+  routeSrc = routeSrc.split(find).join(replace);
+}
 writeFileSync(tillFile, src);
-console.log("Walking Customer default patch applied.");
+writeFileSync(customersRouteFile, routeSrc);
+console.log("Walking Customer default + name-only dedupe patch applied.");

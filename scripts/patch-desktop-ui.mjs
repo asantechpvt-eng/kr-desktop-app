@@ -5,7 +5,11 @@
 //    taller + larger font, every Classic input/select min-height).
 //  - Net Total bigger + bordered (Candela-style).
 //  - Log out button + font smaller.
-//  - Refresh button hidden (desktop data is local; nothing to sync).
+//  - Header Refresh button (item 41, owner Nov 29 2026): the
+//    AppShell "Refresh and sync" button is repurposed as a
+//    stuck-screen safety net — it reloads the page
+//    (window.location.reload()), restyled 5px/line3 to match.
+//    (Nov 28 it was hidden; this is the owner's reversal.)
 // The live web POS is never patched.
 //
 // Usage: node scripts/patch-desktop-ui.mjs <pos-repo-dir>
@@ -19,6 +23,7 @@ const posRepo = process.argv[2] || "pos-repo";
 const classicFile = join(posRepo, "apps", "app", "app", "till", "ClassicTillView.tsx");
 const desiFile = join(posRepo, "apps", "app", "app", "till", "DesiTill.tsx");
 const cssFile = join(posRepo, "apps", "app", "app", "globals.css");
+const shellFile = join(posRepo, "apps", "app", "app", "components", "AppShell.tsx");
 
 const read = (f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
 
@@ -36,8 +41,12 @@ button[aria-label="Log out"] svg {
   width: 1rem !important;
   height: 1rem !important;
 }
-button[aria-label="Refresh and sync"] {
-  display: none !important;
+/* Header Refresh (item 41, owner Nov 29 2026): stuck-screen
+   safety net — 5px radius + line3 border to match the
+   desktop chrome. */
+button[aria-label="Refresh"] {
+  border-radius: 5px !important;
+  border-color: var(--color-line3) !important;
 }
 .desktop-classic-root input,
 .desktop-classic-root select {
@@ -106,6 +115,28 @@ const EDITS = [
     "flex min-h-0 flex-auto h-full flex-col px-1.5 py-1 sm:px-2",
     1,
   ],
+  // Header Refresh (item 41, owner Nov 29 2026): the AppShell
+  // "Refresh and sync" button becomes a stuck-screen safety
+  // net — it reloads the page. handleRefresh itself stays
+  // (the Classic menu event path still uses it).
+  [
+    shellFile,
+    `                  <button
+                    type="button"
+                    aria-label="Refresh and sync"
+                    title="Refresh and sync"
+                    onClick={() => void handleRefresh()}`,
+    `                  {/* Desktop (owner, Nov 29 2026): the header
+                      Refresh button reloads the screen — a
+                      stuck-screen safety net. (Live web keeps
+                      handleRefresh's drain-and-report here.) */}
+                  <button
+                    type="button"
+                    aria-label="Refresh"
+                    title="Refresh"
+                    onClick={() => window.location.reload()}`,
+    1,
+  ],
 ];
 
 let classic;
@@ -144,4 +175,4 @@ let css = read(cssFile);
 if (!css.includes(CSS_MARKER)) {
   writeFileSync(cssFile, css.replace(/\s*$/, "\n") + CSS);
 }
-console.log("Desktop UI patch applied (Classic fields, Net Total, Log out, Refresh hide, wrapper).");
+console.log("Desktop UI patch applied (Classic fields, Net Total, Log out, header Refresh, wrapper).");

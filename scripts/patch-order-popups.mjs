@@ -26,6 +26,11 @@
 //  - Table picker: Classic's inline copy is REMOVED; Classic's
 //    Table button + Alt+T open DesiTill's TablePickerDialog via
 //    onOpenTablePicker (the two were identical copies).
+//  - Waiter Orders (item 37, owner Nov 29 2026): the Waiter
+//    Orders popup matches the unified popups — same width
+//    (max-w-4xl), same chrome, Up/Down selection + Enter,
+//    compact buttons (its rows already are the shared
+//    detailed card; Alt+W and all actions unchanged).
 //  - Cards gains the popup shortcuts Classic already had:
 //    Alt+R Saved Orders, Alt+V View all, Alt+W Waiter Orders,
 //    Alt+T table picker (Classic keeps its own handler).
@@ -567,6 +572,91 @@ const EDITS = [
         )}`,
     1,
   ],
+  // ---- WaiterOrdersModal: ONE popup design (item 37, owner
+  // Nov 29 2026): the Waiter Orders popup matches the unified
+  // Saved / Recent popups — same width (max-w-4xl), same
+  // chrome, Up/Down selection + Enter, compact buttons (the
+  // rows already are the shared detailed card).
+  [
+    waiterFile,
+    `      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
+    `      <div className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
+    1,
+  ],
+  [
+    waiterFile,
+    `  const onModalKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "F6" && e.key !== "F4" && e.key !== "F9") return;`,
+    `  const onModalKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    // Desktop (owner, Nov 29 2026): Up/Down move the focused
+    // row (the same selection F6/F4/F9 act on); Enter opens
+    // the focused row, like tapping it — the unified popup
+    // keys (Saved / Recent Orders). Text fields keep their
+    // native arrows — the Classic grid's rule.
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const t = e.target as HTMLElement | null;
+      if (
+        t &&
+        (t.tagName === "INPUT" ||
+          t.tagName === "TEXTAREA" ||
+          t.tagName === "SELECT" ||
+          t.isContentEditable)
+      ) {
+        return;
+      }
+      const panel = listRef.current;
+      if (!panel) return;
+      const rowEls = Array.from(
+        panel.querySelectorAll<HTMLElement>("[data-recent-row]"),
+      );
+      if (rowEls.length === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = rowEls.findIndex(
+        (el) => el.dataset.recentRow === focusedRowIdRef.current,
+      );
+      const next =
+        cur === -1
+          ? e.key === "ArrowDown"
+            ? 0
+            : rowEls.length - 1
+          : Math.min(
+              rowEls.length - 1,
+              Math.max(0, cur + (e.key === "ArrowDown" ? 1 : -1)),
+            );
+      const el = rowEls[next];
+      el.focus();
+      el.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter") {
+      const t = e.target as HTMLElement | null;
+      if (t && t.dataset && t.dataset.recentRow) {
+        const row = rows.find((r) => r.id === t.dataset.recentRow);
+        if (row) {
+          e.preventDefault();
+          onOpen(row);
+        }
+      }
+      return;
+    }
+    if (e.key !== "F6" && e.key !== "F4" && e.key !== "F9") return;`,
+    1,
+  ],
+  [
+    waiterFile,
+    `            <p className="mt-0.5 text-sm text-muted">
+              Today · this branch — the waiters&apos; orders, unpaid first.
+            </p>`,
+    `            <p className="mt-0.5 text-sm text-muted">
+              Today · this branch — the waiters&apos; orders, unpaid first.
+              Click a row or use <span className="font-semibold">↑ ↓</span> to select —{" "}
+              <span className="font-semibold">F6</span> pays,{" "}
+              <span className="font-semibold">F4</span> prints the bill,{" "}
+              <span className="font-semibold">F9</span> prints the kitchen copy.
+            </p>`,
+    1,
+  ],
   // ---- ClassicTillView: new props (unified dialogs).
   [
     classicFile,
@@ -717,15 +807,15 @@ const REMOVALS = [
   ],
 ];
 
-let desi;
+let waiter;
 try {
-  desi = read(desiFile);
+  waiter = read(waiterFile);
 } catch (e) {
-  console.error(`PATCH FAILED: cannot read ${desiFile}: ${e.message}`);
+  console.error(`PATCH FAILED: cannot read ${waiterFile}: ${e.message}`);
   process.exit(1);
 }
 
-if (desi.includes("desktop-popup-arrows")) {
+if (waiter.includes("desktop-popup-arrows")) {
   console.log("Order popups patch already present — skipped.");
   process.exit(0);
 }
@@ -775,5 +865,5 @@ for (const [file, start, end] of REMOVALS) {
 for (const [file, src] of byFile) writeFileSync(file, src);
 
 console.log(
-  "Order popups patch applied (unified Saved Orders + table picker, arrows, chips, wide popups, refund button, Cards Alt shortcuts).",
+  "Order popups patch applied (unified Saved Orders + table picker, arrows, chips, wide popups, refund button, Cards Alt shortcuts, Waiter Orders popup unified).",
 );

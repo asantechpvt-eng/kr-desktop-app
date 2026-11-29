@@ -705,6 +705,31 @@ jobs:
                 $refuseHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "You are not allowed to change the price of this product" -List | Select-Object -First 1
                 if (-not $refuseHit) { throw "price change refusal missing from bundle" }
                 Write-Output "SMOKE PRICE CHANGE OK"
+                # Edited rate persists (audit BUG-1, Nov 29): the
+                # server honours unitPricePaisa for flagged items
+                # — the refusal string lives in till.ts.
+                $rateHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "unitPricePaisa is below the variant adjustment" -SimpleMatch -List | Select-Object -First 1
+                if (-not $rateHit) { throw "edited-rate persistence missing from server bundle" }
+                Write-Output "SMOKE EDITED RATE OK"
+                # Walking Customer dedupe (audit FINDING-2, Nov 29):
+                # the name-only match must be in the server bundle.
+                $dedupeHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "lower(btrim(c.name))" -SimpleMatch -List | Select-Object -First 1
+                if (-not $dedupeHit) { throw "walking customer dedupe missing from server bundle" }
+                Write-Output "SMOKE WALKING DEDUPE OK"
+                # Classic grid narrow-window floor (item 38, Nov 29):
+                # the ITEM column keeps its 180px floor.
+                $gridHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "minmax(180px" -SimpleMatch -List | Select-Object -First 1
+                if (-not $gridHit) { throw "classic grid item floor missing from bundle" }
+                Write-Output "SMOKE GRID FLOOR OK"
+                # Bottom bar centered (item 39, Nov 29).
+                $barHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "safe center" -SimpleMatch -List | Select-Object -First 1
+                if (-not $barHit) { throw "bottom bar centering missing from CSS bundle" }
+                Write-Output "SMOKE BAR CENTER OK"
+                # Header Refresh (item 41, Nov 29): the reload
+                # button's CSS rule must be in the CSS bundle.
+                $refreshHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "aria-label=Refresh" -SimpleMatch -List | Select-Object -First 1
+                if (-not $refreshHit) { throw "header refresh button missing from CSS bundle" }
+                Write-Output "SMOKE HEADER REFRESH OK"
                 # Code dropdown (owner, Nov 29): typing a code opens
                 # the Code field's own dropdown (replaced the
                 # one-line code preview).
