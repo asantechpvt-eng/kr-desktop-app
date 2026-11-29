@@ -287,6 +287,17 @@ jobs:
           node scripts/patch-waiter-same-order.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-sameorder.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Desktop-only mismatch never-block (owner HARD
+      # requirement, Nov 29): the total-mismatch error + popup
+      # are removed permanently — a mismatch saves at the
+      # server-computed totals and records price_variance_paisa;
+      # punching never stops. Runs LAST.
+      - name: Patch POS mismatch never-block for desktop
+        id: patch_mismatch
+        run: |
+          node scripts/patch-mismatch-never-block.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-mismatch.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
@@ -736,6 +747,12 @@ jobs:
                 $codePrevHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-code-matches" -List | Select-Object -First 1
                 if (-not $codePrevHit) { throw "code dropdown missing from bundle (desktop-code-matches not found)" }
                 Write-Output "SMOKE CODE DROPDOWN OK"
+                # Mismatch never-block (owner, Nov 29): the
+                # server log marker must be in the server bundle
+                # (a mismatch saves at server totals, never refuses).
+                $mismatchHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "DESKTOP_MISMATCH_NEVER_BLOCK" -SimpleMatch -List | Select-Object -First 1
+                if (-not $mismatchHit) { throw "mismatch never-block missing from server bundle" }
+                Write-Output "SMOKE MISMATCH NEVER BLOCK OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'
@@ -857,7 +874,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} patch_sameorder=${{ steps.patch_sameorder.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} patch_sameorder=${{ steps.patch_sameorder.outcome }} patch_mismatch=${{ steps.patch_mismatch.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
