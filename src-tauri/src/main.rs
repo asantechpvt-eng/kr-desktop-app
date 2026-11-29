@@ -1419,6 +1419,22 @@ const KKR_TENANT_FALLBACK: &str = "990624c4-8aff-4e9b-b957-8f9264fc24bf";
 
 static SYNC_RUNNING: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+/// The connection probe (check mode) has its OWN flag: the UI polls
+/// it every 60 s, and it must never starve a real sync of the run
+/// lock (or be starved by one) — the two only read/write disjoint
+/// files (sync-check.out vs sync.log + outbox/tracking/state).
+static SYNC_CHECK_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Releases a sync run flag on EVERY exit path — including a panic
+/// inside the run (owner, Nov 29 2026: "sync atkna ni chahye"; a
+/// flag left set showed "Sync is already running..." forever).
+struct SyncRunGuard(&'static std::sync::atomic::AtomicBool);
+impl Drop for SyncRunGuard {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 #[derive(Deserialize, Default)]
 struct SyncSettings {
@@ -1538,19 +1554,26 @@ fn write_sync_config(app: &AppHandle, settings: &SyncSettings) -> Result<PathBuf
 
 /// Spawn the bundled sync engine once. mode: "check" (login probe,
 /// stdout captured + returned) or "full" (bridge -> push -> pull,
-/// output appended to sync.log). Guarded so two runs never overlap.
+/// output appended to sync.log). Guarded so two runs of the SAME
+/// kind never overlap (check and full have separate flags — the
+/// 60 s UI probe must never block a real sync). The flag releases
+/// via SyncRunGuard on every exit path, panic included.
 /// Non-fatal by design: every error comes back as a string.
 fn run_sync_process(app: &AppHandle, mode: &str) -> Result<String, String> {
     use std::sync::atomic::Ordering;
-    if SYNC_RUNNING
+    let flag: &'static std::sync::atomic::AtomicBool = if mode == "check" {
+        &SYNC_CHECK_RUNNING
+    } else {
+        &SYNC_RUNNING
+    };
+    if flag
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
         return Err("already_running".to_string());
     }
-    let result = run_sync_process_inner(app, mode);
-    SYNC_RUNNING.store(false, Ordering::SeqCst);
-    result
+    let _guard = SyncRunGuard(flag);
+    run_sync_process_inner(app, mode)
 }
 
 fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String> {
@@ -1589,6 +1612,18 @@ fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String>
         .try_clone()
         .map_err(|e| format!("sync output clone: {e}"))?;
     let db_password = pg_password(app)?;
+    // The engine shells out to psql/pg_dump (bridge reads, pull
+    // upserts, pre-push backup). The bundled Postgres bin dir is
+    // NOT on the Windows PATH, so a bare spawn fails ENOENT there
+    // (the owner's "Sync error" root cause, Nov 29 2026): hand the
+    // child the bin dir explicitly (DESKTOP_PG_BIN, which the
+    // engine prefers) AND prepend it to PATH as a belt-and-braces.
+    let pg_bin_dir = resource(app, "postgres/bin");
+    let mut path_parts: Vec<PathBuf> = vec![pg_bin_dir.clone()];
+    if let Some(existing) = std::env::var_os("PATH") {
+        path_parts.extend(std::env::split_paths(&existing));
+    }
+    let child_path = std::env::join_paths(path_parts).unwrap_or_default();
     let mut cmd = Command::new(&node_exe);
     let mut child = no_window(&mut cmd)
         .arg(&sync_js)
@@ -1601,6 +1636,8 @@ fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String>
         .env("KKR_SYNC_PASSWORD", &password)
         .env("KKR_LOCAL_DB_PASSWORD", &db_password)
         .env("KKR_SYNC_TAURI_STATE", sync_state_path(app))
+        .env("DESKTOP_PG_BIN", &pg_bin_dir)
+        .env("PATH", &child_path)
         .env("TZ", "Asia/Karachi")
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_file))
@@ -1633,7 +1670,28 @@ fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String>
                 if status.success() {
                     return Ok(String::new());
                 }
-                return Err(format!("sync exited with {status} — see sync.log"));
+                // Surface the engine's own failure line (it prints
+                // "[sync] FAILED: <message>" to sync.log) so the
+                // caller can classify it (login_failed /
+                // unreachable / error) instead of a generic exit
+                // code — a login failure must SAY login failed.
+                let tail = std::fs::read_to_string(&out_path).unwrap_or_default();
+                let failure = tail
+                    .lines()
+                    .rev()
+                    .find(|l| l.contains("[sync] FAILED:"))
+                    .map(|l| {
+                        l.split("[sync] FAILED:")
+                            .nth(1)
+                            .unwrap_or(l)
+                            .trim()
+                            .chars()
+                            .take(240)
+                            .collect::<String>()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("sync exited with {status} — see sync.log"));
+                return Err(failure);
             }
             Ok(None) => {
                 if started.elapsed() > timeout {
@@ -1648,7 +1706,11 @@ fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String>
 }
 
 /// One full sync run (auto-sync loop + manual button share this).
-/// Records the outcome in sync-status.json; never panics.
+/// Records the outcome in sync-status.json; never panics. Failures
+/// are classified so the UI says the true thing: "login_failed"
+/// (server reached, credentials refused — re-enter them),
+/// "unreachable" (network/timeout — the next cycle retries), or
+/// "error" (anything else, detail in sync.log).
 fn run_full_sync(app: &AppHandle) {
     match run_sync_process(app, "full") {
         Ok(_) => {
@@ -1658,7 +1720,27 @@ fn run_full_sync(app: &AppHandle) {
         Err(e) => {
             log(&format!("Sync run failed: {e}"));
             if e != "already_running" {
-                write_sync_status(app, "error");
+                let lower = e.to_lowercase();
+                let status = if e == "login_failed"
+                    || lower.contains("login failed")
+                    || lower.contains("unauthorized")
+                    || lower.contains("http 401")
+                    || lower.contains("http 403")
+                {
+                    "login_failed"
+                } else if lower.contains("timed out")
+                    || lower.contains("fetch failed")
+                    || lower.contains("econnrefused")
+                    || lower.contains("enotfound")
+                    || lower.contains("eai_again")
+                    || lower.contains("unreachable")
+                    || lower.contains("network")
+                {
+                    "unreachable"
+                } else {
+                    "error"
+                };
+                write_sync_status(app, status);
             }
         }
     }

@@ -82,6 +82,17 @@ import { readOutbox, writeOutbox } from "./outboxStore.mjs";
 
 const execFileAsync = promisify(execFile);
 
+// Resolve a bundled Postgres tool: on the desktop the shell passes
+// DESKTOP_PG_BIN (resources/postgres/bin) — the bundled bin dir is
+// NOT on the Windows PATH, so a bare "psql" spawn fails ENOENT
+// there (the sync-error root cause on the owner's PC, Nov 29
+// 2026). Dev/VM runs (no env) keep the bare name.
+function pgTool(name) {
+  const dir = process.env.DESKTOP_PG_BIN;
+  if (!dir) return name;
+  return path.join(dir, process.platform === "win32" ? `${name}.exe` : name);
+}
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v) => typeof v === "string" && UUID_RE.test(v);
@@ -109,7 +120,7 @@ async function psqlJson(cfg, sql) {
     throw new Error("bridge: no local DB password (KKR_LOCAL_DB_PASSWORD)");
   }
   const { stdout } = await execFileAsync(
-    "psql",
+    pgTool("psql"),
     [
       "-h", db.host, "-p", String(db.port),
       "-U", db.user, "-d", db.database,

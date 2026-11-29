@@ -33,16 +33,31 @@
 //   - Legacy-op completion paths that only ever touch ops
 //     queued by older builds (resume/amend a resumed sale,
 //     fold an edit into a pending legacy op, discard).
-//   - DEMAND delivery (section-offline outbox): demands save
-//     on the staff mobile while the till PC is off and
-//     auto-send with original time when it returns — the
-//     owner's confirmed demand mechanism (Nov 28/29), NOT the
-//     order queue. Stock counts ride the same outbox.
-//   - Attendance clock-in/out queueing (session-outbox core):
-//     staff clock in before the till PC is on; not orders.
-//     Flagged in the report for the owner's decision.
 //   - Cached READS (menu/tables/order detail) while the local
 //     server restarts — reads are not a queue.
+//
+// Owner addenda (Nov 29 2026, evening — sections 10-14 below):
+//   - DEMANDS + STOCK COUNTS (section-offline outboxes): the
+//     save-on-mobile + auto-send mechanism is REMOVED too
+//     ("offline m kahi b saved queued wala kam krna e ni h —
+//     agr ni connect ho jay e na — connect pr e jay — koi
+//     queued, saved wala scene ni"). Demand flow is now the
+//     owner's 18:49 spec: connected -> sends; send attempted
+//     while disconnected -> "apka mobile connect ni h" popup
+//     with a Connect button -> Connect reconnects at once ->
+//     the demand (held in MEMORY only, form intact) sends.
+//     Nothing is stored on the device; close the app and an
+//     unsent demand is gone, like any unsent form. Stock
+//     counts/receipts/adjustments land directly or fail with
+//     a plain error (typed work stays on screen / in the
+//     count draft — a form draft is not a send queue).
+//     client_sent_at stays in the schema; the invisible
+//     legacy drains stay (old builds' ops still land).
+//   - ATTENDANCE clock-in/out queueing: REMOVED (owner, Nov
+//     29 ~19:59: attendance is marked by cashier/manager
+//     from their own account). Clock-in/out land directly
+//     or fail plainly; the legacy clock-op drain stays
+//     invisibly for ops queued by older builds.
 //
 // Applied ONLY to desktop builds; live is never patched.
 // Must run AFTER patch-waiter-no-order-queue (waiter anchors
@@ -1940,6 +1955,675 @@ for (const [rel, importLine] of [
     }
     writeFileSync(file, out);
     console.log("OfflineQueueStrips: queued wording removed.");
+  }
+}
+
+// ===========================================================================
+// 10. lib/session-outbox.ts — attendance clock-in/out queue OFF
+//     (owner, Nov 29 ~19:59: attendance is marked by the
+//     cashier/manager from their own account). The legacy
+//     clock-op drain stays (older builds' ops land invisibly).
+// ===========================================================================
+
+{
+  const file = join(posRepo, "apps", "app", "lib", "session-outbox.ts");
+  const src = read(file);
+  if (src === null) fail(`Cannot read session-outbox.ts (${file})`);
+  if (src.includes("DESKTOP_NO_ATTENDANCE_QUEUE")) {
+    console.log("session-outbox already patched — skipped.");
+  } else {
+    const out = applyEdits("session-outbox", src, [
+      [
+        "clock-in queue off",
+        `export async function queueClockInOp(
+  userId?: string | null,
+  dayStart: string = DEFAULT_BUSINESS_DAY_START,
+): Promise<boolean> {
+  const existing = queuedClockIn(
+    await sessionOutbox.all(),
+    userId ?? undefined,
+  );
+  if (existing) return false;
+  await sessionOutbox.enqueueSessionOp({
+    kind: "clock_in",
+    branchId: null,
+    workDate: karachiWorkDate(new Date(), dayStart),
+    ...(userId ? { userId } : {}),
+  });
+  return true;
+}`,
+        `export async function queueClockInOp(
+  _userId?: string | null,
+  _dayStart: string = DEFAULT_BUSINESS_DAY_START,
+): Promise<boolean> {
+  // DESKTOP_NO_ATTENDANCE_QUEUE (owner, Nov 29 2026): attendance
+  // is marked by the cashier/manager from their own account —
+  // clock-in lands directly or fails plainly; NOTHING is stored
+  // on the device. The legacy clock-op drain still lands ops
+  // queued by older builds (invisibly).
+  return false;
+}`,
+      ],
+      [
+        "clock-out queue off",
+        `export async function queueClockOutOp(
+  userId?: string | null,
+  dayStart: string = DEFAULT_BUSINESS_DAY_START,
+): Promise<boolean> {
+  const existing = queuedClockOut(
+    await sessionOutbox.all(),
+    userId ?? undefined,
+  );
+  if (existing) return false;
+  await sessionOutbox.enqueueSessionOp({
+    kind: "clock_out",
+    branchId: null,
+    workDate: karachiWorkDate(new Date(), dayStart),
+    ...(userId ? { userId } : {}),
+  });
+  return true;
+}`,
+        `export async function queueClockOutOp(
+  _userId?: string | null,
+  _dayStart: string = DEFAULT_BUSINESS_DAY_START,
+): Promise<boolean> {
+  // DESKTOP_NO_ATTENDANCE_QUEUE (owner, Nov 29 2026): clock-out
+  // lands directly or fails plainly; NOTHING is stored on the
+  // device. The legacy clock-op drain still lands ops queued
+  // by older builds (invisibly).
+  return false;
+}`,
+      ],
+    ]);
+    writeFileSync(file, out);
+    console.log("session-outbox: attendance queue off.");
+  }
+}
+
+// ===========================================================================
+// 11. AppShell.tsx — attendance lands directly or fails plainly;
+//     queued shift banners removed.
+// ===========================================================================
+
+{
+  const file = join(posRepo, "apps", "app", "app", "components", "AppShell.tsx");
+  const src = read(file);
+  if (src === null) fail(`Cannot read AppShell.tsx (${file})`);
+  if (!src.includes("Shift start queued")) {
+    console.log("AppShell attendance already patched — skipped.");
+  } else {
+    const out = applyEdits("AppShell-attendance", src, [
+      [
+        "clock queue imports",
+        `  clockInOutTransport,
+  queueClockInOp,
+  queueClockOutOp,
+  queuedClockIn,`,
+        `  clockInOutTransport,
+  queuedClockIn,`,
+      ],
+      [
+        "start shift catch",
+        `    } catch {
+      // No connection: queue the shift-start instead of failing it
+      // silently. One queued start is enough — a second tap
+      // reuses it (queueClockInOp). The op carries my user id
+      // (R2-NEW-7) so the sync starts MY shift, whoever drains it.
+      await queueClockInOp(myUserId, dayStart);
+      setClockInQueued(true);
+    } finally {`,
+        `    } catch {
+      // Desktop (owner, Nov 29 2026 — NO saved/queued work
+      // anywhere): nothing is stored on this device. Attendance
+      // is marked from the account when connected; a failed
+      // start says so plainly and staff tap Start shift again.
+      setStartShiftError("no connection — try again when connected");
+    } finally {`,
+      ],
+      [
+        "end shift catch",
+        `    } catch {
+      // No connection: queue the end-shift instead of failing it.
+      // One queued end-shift per user is enough — a second tap
+      // reuses it (queueClockOutOp). The op carries my user id
+      // (R2-NEW-7) so the sync ends MY shift, whoever drains it.
+      // The op's workDate is the BUSINESS day of this tap, so a
+      // 01:30 tap under a 06:00 start drains against the previous
+      // day's shift, not a new day.
+      await queueClockOutOp(myUserId, dayStart);
+      setClockOutQueued(true);
+      return { status: "queued" };
+    } finally {`,
+        `    } catch {
+      // Desktop (owner, Nov 29 2026 — NO saved/queued work
+      // anywhere): nothing is stored on this device. A failed
+      // end-shift says so plainly; staff tap End shift again
+      // when connected.
+      setClockOutError("no connection — try again when connected");
+      return { status: "error" };
+    } finally {`,
+      ],
+      [
+        "queued start banner",
+        `            {clockInQueued && (
+              <div
+                role="status"
+                className="border-t border-violet-500/25 bg-violet-500/[0.08] px-4 py-2 text-violet-200"
+              >
+                <p className="text-[13px] font-semibold">
+                  Shift start queued — it will sync when the
+                  connection returns, and your shift will start from
+                  when you tapped Start shift.
+                </p>
+              </div>
+            )}
+`,
+        ``,
+      ],
+      [
+        "queued end banner",
+        `            {clockOutQueued && !clockOutError && (
+              <div
+                role="status"
+                className="border-t border-violet-500/25 bg-violet-500/[0.08] px-4 py-2 text-violet-200"
+              >
+                <p className="text-[13px] font-semibold">
+                  Shift end queued — it will sync when the connection
+                  returns, after the till&apos;s queued sales and session
+                  close.
+                </p>
+              </div>
+            )}
+`,
+        ``,
+      ],
+    ]);
+    if (
+      out.includes("Shift start queued — it will sync") ||
+      out.includes("Shift end queued — it will sync")
+    ) {
+      fail("AppShell: queued shift wording still present — failing loudly.");
+    }
+    writeFileSync(file, out);
+    console.log("AppShell: attendance direct, queued banners removed.");
+  }
+}
+
+// ===========================================================================
+// 12. MySectionApp.tsx — demands + stock counts: connected-only,
+//     nothing stored on the device (owner, Nov 29 ~20:00). A
+//     demand tapped while disconnected waits in MEMORY only and
+//     sends the moment the connection is back (Connect popup);
+//     counts fail plainly (typed work stays on screen / draft).
+//     Queued strips removed; legacy drains stay invisible.
+// ===========================================================================
+
+{
+  const file = join(posRepo, "apps", "app", "app", "my-section", "MySectionApp.tsx");
+  const src = read(file);
+  if (src === null) fail(`Cannot read MySectionApp.tsx (${file})`);
+  if (src.includes("pendingDemandRef")) {
+    console.log("MySectionApp no-queue already patched — skipped.");
+  } else {
+    let out = applyEdits("MySectionApp-noqueue", src, [
+      [
+        "clock imports",
+        `import { queueClockInOp } from "@/lib/session-outbox";
+import { useBusinessDayStart } from "@/lib/business-day-client";
+`,
+        ``,
+      ],
+      [
+        "dayStart const",
+        `  // Business-day start (schema 120) for the shift-start op's workDate.
+  const dayStart = useBusinessDayStart();
+`,
+        ``,
+      ],
+      [
+        "clockInToSend notice",
+        `      setNotice("Shift started — sending your queued demands now.");`,
+        `      setNotice("Shift started.");`,
+      ],
+      [
+        "clockInToSend network branch",
+        `      if (isNetworkFailure(e)) {
+        await queueClockInOp(undefined, dayStart);
+        setNotice(
+          "Shift start queued — the demand will send once your shift opens.",
+        );
+      } else {`,
+        `      if (isNetworkFailure(e)) {
+        // Desktop (owner, Nov 29 2026 — NO saved/queued work
+        // anywhere): nothing is stored on this device.
+        setNotice("");
+        setError(
+          "Could not start the shift — no connection. Try again when connected.",
+        );
+      } else {`,
+      ],
+      [
+        "clockInToSend deps",
+        `  }, [clockingIn, drainDemands, dayStart]);`,
+        `  }, [clockingIn, drainDemands]);`,
+      ],
+      [
+        "count save network branch",
+        `      if (isNetworkFailure(e)) {
+        const box = stockOutboxRef.current;
+        if (box) {
+          await box.enqueue({
+            kind: "count_save",
+            clientRef: newStockClientRef(),
+            countId: countDetail.count.id,
+            scope: "my-section",
+            lines: payload,
+            seen: countDetail.lines.map((l) => ({
+              ingredientId: l.ingredient_id,
+              countedQty: l.counted_qty,
+            })),
+            label: \`Count save — \${countDetail.lines.length} lines\`,
+          });
+          setQueuedStockOps(box.list());
+        }
+        setNotice(
+          "Disconnected from the till — the count is saved on this device and will send when the till connection returns.",
+        );
+        setError(null);
+      } else {`,
+        `      if (isNetworkFailure(e)) {
+        // Desktop (owner, Nov 29 2026 — NO saved/queued work
+        // anywhere): nothing is stored on this device. The
+        // typed quantities stay on this screen (and in the
+        // count draft); save again when connected.
+        setNotice("");
+        setError(
+          "Could not save the count — no connection. Try again when connected.",
+        );
+      } else {`,
+      ],
+      [
+        "count close network branch",
+        `      if (isNetworkFailure(e)) {
+        const box = stockOutboxRef.current;
+        if (box) {
+          const savedLines = countDetail.lines.map((l) => ({
+            ingredientId: l.ingredient_id,
+            countedQty: l.counted_qty,
+          }));
+          await box.enqueue({
+            kind: "count_close",
+            clientRef: newStockClientRef(),
+            countId: countDetail.count.id,
+            scope: "my-section",
+            lines: savedLines,
+            seen: savedLines,
+            label: \`Count close — \${countDetail.lines.length} lines\`,
+          });
+          setQueuedStockOps(box.list());
+        }
+        setNotice(
+          "Disconnected from the till — the count will close with the saved quantities when the till connection returns.",
+        );
+        setError(null);
+      } else {`,
+        `      if (isNetworkFailure(e)) {
+        // Desktop (owner, Nov 29 2026 — NO saved/queued work
+        // anywhere): nothing is stored on this device. Close
+        // again when connected.
+        setNotice("");
+        setError(
+          "Could not close the count — no connection. Try again when connected.",
+        );
+      } else {`,
+      ],
+      [
+        "demand drain notice",
+        `        \`Queued demand\${summary.created + summary.duplicates > 1 ? "s" : ""} sent — the owner has been notified.\`,`,
+        `        \`Demand\${summary.created + summary.duplicates > 1 ? "s" : ""} sent — the owner has been notified.\`,`,
+      ],
+      [
+        "demand success clears pending",
+        `        clientSentAt: new Date().toISOString(),
+      });
+      setLines([]);`,
+        `        clientSentAt: new Date().toISOString(),
+      });
+      pendingDemandRef.current = null;
+      setLines([]);`,
+      ],
+      [
+        "demand send network branch",
+        `      if (isNetworkFailure(err)) {
+        // Desktop app (owner, Nov 29 — reverses the Nov 28
+        // connected-only rule): a demand must reach the cashier
+        // in every condition, PC on or off. Offline it is saved
+        // on this device and auto-sends on reconnect (server
+        // dedupes on clientRef, migration 086) — staff never
+        // re-sends by hand.
+        const box = demandOutboxRef.current;
+        if (box) {
+          await box.enqueue({
+            clientRef,
+            lines: payload.map((l) => ({
+              ingredientId: l.ingredientId,
+              qty: l.qty,
+              urgency: l.urgency,
+            })),
+            note: note.trim() || null,
+          });
+          setQueuedDemands(box.list());
+        }
+        setLines([]);
+        setNote("");
+        setNotice(
+          "Demand bhej di gayi hai — PC on hotay hi cashier ko mil jayegi.",
+        );
+        setError(null);
+        // Desktop (owner, Nov 29): the mobile is not connected
+        // right now — say so plainly with a Connect button. The
+        // demand above is already saved on this device and
+        // auto-sends with its original time when the till PC
+        // returns; Connect just reconnects immediately.
+        setShowDemandConnectPrompt(true);
+      } else {`,
+        `      if (isNetworkFailure(err)) {
+        // Desktop (owner, Nov 29 2026 — NO saved/queued work
+        // anywhere): nothing is stored on this device and the
+        // form stays as typed. The demand waits in memory and
+        // sends the moment the connection is back; the popup
+        // says so plainly with a Connect button that reconnects
+        // at once.
+        pendingDemandRef.current = {
+          clientRef,
+          lines: payload.map((l) => ({
+            ingredientId: l.ingredientId,
+            qty: l.qty,
+            urgency: l.urgency,
+          })),
+          note: note.trim() || null,
+          clientSentAt: new Date().toISOString(),
+        };
+        setNotice("");
+        setError(null);
+        setShowDemandConnectPrompt(true);
+      } else {`,
+      ],
+      [
+        "connect prompt text",
+        `              apka mobile connect ni h — demand is mobile par
+              mehfooz hai, PC on hotay hi cashier ko mil jayegi.
+              Abhi connect karne ke liye Connect dabayein.`,
+        `              apka mobile connect ni h — demand abhi nahi gayi.
+              Connect dabayein, connect hotay hi demand chali
+              jayegi.`,
+      ],
+      [
+        "connect button completes pending demand",
+        `                  setShowDemandConnectPrompt(false);
+                }}`,
+        `                  setShowDemandConnectPrompt(false);
+                  void completePendingDemand();
+                }}`,
+      ],
+      [
+        "pending demand completion",
+        `  async function submitDemand(e: React.FormEvent) {`,
+        `  // Desktop (owner, Nov 29 2026 — NO saved/queued work
+  // anywhere): a demand tapped while disconnected is NOT
+  // stored on this device. It waits in MEMORY only (the form
+  // stays as typed) and sends the moment the connection is
+  // back — same clientRef, original send time. Close the app
+  // and an unsent demand is gone, like any unsent form.
+  const pendingDemandRef = useRef<{
+    clientRef: string;
+    lines: { ingredientId: string; qty: number; urgency: string }[];
+    note: string | null;
+    clientSentAt: string;
+  } | null>(null);
+  const pendingDemandSendingRef = useRef(false);
+  const completePendingDemand = useCallback(async () => {
+    const pending = pendingDemandRef.current;
+    if (!pending || pendingDemandSendingRef.current) return;
+    pendingDemandSendingRef.current = true;
+    try {
+      await apiPost("/api/inventory/demands", {
+        lines: pending.lines,
+        note: pending.note,
+        clientRef: pending.clientRef,
+        clientSentAt: pending.clientSentAt,
+      });
+      pendingDemandRef.current = null;
+      setLines([]);
+      setNote("");
+      setNotice("Demand sent — the owner has been notified.");
+      setError(null);
+      await load(period);
+    } catch (err) {
+      if (!isNetworkFailure(err)) {
+        // The server answered and refused — nothing is pending
+        // anymore; show the plain reason.
+        pendingDemandRef.current = null;
+        setError(errorText(err, "Could not send the demand"));
+      }
+      // Network failure: still not connected — the demand stays
+      // pending in memory; the next connection flip (or the
+      // Connect tap) retries it.
+    } finally {
+      pendingDemandSendingRef.current = false;
+    }
+  }, [load, period]);
+  useEffect(() => {
+    if (connectedNow) void completePendingDemand();
+  }, [connectedNow, completePendingDemand]);
+
+  async function submitDemand(e: React.FormEvent) {`,
+      ],
+    ]);
+    out = splice(
+      "MySectionApp demand strip",
+      out,
+      `      {/* Queued demands — composed offline, waiting for the link.`,
+      `      {queuedStockOps.length > 0 && (`,
+      `      {queuedStockOps.length > 0 && (`,
+    );
+    out = splice(
+      "MySectionApp stock strip",
+      out,
+      `      {queuedStockOps.length > 0 && (`,
+      `      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["stock", "Stock"],`,
+      `      <div className="flex flex-wrap gap-2">
+        {(
+          [
+            ["stock", "Stock"],`,
+    );
+    if (
+      out.includes('{queuedDemands.length} demand{queuedDemands.length > 1 ? "s" : ""} waiting to send') ||
+      out.includes('{queuedStockOps.length} stock change{queuedStockOps.length > 1 ? "s" : ""} waiting to send') ||
+      out.includes("Demand bhej di gayi hai") ||
+      out.includes("queueClockInOp")
+    ) {
+      fail("MySectionApp: queued wording still present — failing loudly.");
+    }
+    writeFileSync(file, out);
+    console.log("MySectionApp: demands + counts connected-only, strips removed.");
+  }
+}
+
+// ===========================================================================
+// 13. DemandsApp.tsx — demands + stock receipts: connected-only,
+//     nothing stored on the device (owner, Nov 29 ~20:00).
+//     Queued strips removed; legacy drains stay invisible.
+// ===========================================================================
+
+{
+  const file = join(posRepo, "apps", "app", "app", "demands", "DemandsApp.tsx");
+  const src = read(file);
+  if (src === null) fail(`Cannot read DemandsApp.tsx (${file})`);
+  if (src.includes("NO saved/queued work")) {
+    console.log("DemandsApp no-queue already patched — skipped.");
+  } else {
+    let out = applyEdits("DemandsApp-noqueue", src, [
+      [
+        "queueStockOp off",
+        `  const queueStockOp = useCallback(
+    async (op: StockOpInput): Promise<StockOp | null> => {
+      const box = stockOutboxRef.current;
+      if (!box) return null;
+      const saved = await box.enqueue({
+        ...op,
+        clientRef: newStockClientRef(),
+      } as StockOpEnqueueInput);
+      setQueuedStockOps(box.list());
+      return saved;
+    },
+    [],
+  );`,
+        `  const queueStockOp = useCallback(
+    async (_op: StockOpInput): Promise<StockOp | null> => {
+      // Desktop (owner, Nov 29 2026 — NO saved/queued work
+      // anywhere): stock receipts land directly or fail
+      // plainly; nothing is stored on this device. Callers
+      // show their plain failure when this returns null. The
+      // outbox + drain stay only to land ops queued by OLD
+      // builds (invisibly).
+      return null;
+    },
+    [],
+  );`,
+      ],
+      [
+        "demand drain notice",
+        `        \`Queued demand\${summary.created + summary.duplicates > 1 ? "s" : ""} sent — the owner has been notified.\`,`,
+        `        \`Demand\${summary.created + summary.duplicates > 1 ? "s" : ""} sent — the owner has been notified.\`,`,
+      ],
+      [
+        "submitDemand network branch",
+        `      if (isNetworkFailure(e)) {
+        // Desktop app (owner, Nov 29 — reverses the Nov 28
+        // connected-only rule): a demand must reach the cashier
+        // in every condition, PC on or off. Offline it is saved
+        // on this device and auto-sends on reconnect (server
+        // dedupes on clientRef, migration 086) — staff never
+        // re-sends by hand. The picked section rides the op so
+        // the drain sends it to the same section.
+        const box = demandOutboxRef.current;
+        if (box) {
+          await box.enqueue({
+            clientRef,
+            lines: payload.map((l) => ({
+              ingredientId: l.ingredientId,
+              qty: l.qty,
+              urgency: l.urgency,
+            })),
+            note: formNote.trim() || null,
+            sectionId: formSection,
+          });
+          setQueuedDemands(box.list());
+        }
+        setFormLines([]);
+        setFormNote("");
+        flash("Demand bhej di gayi hai — PC on hotay hi cashier ko mil jayegi.");
+      } else {`,
+        `      if (isNetworkFailure(e)) {
+        // Desktop (owner, Nov 29 2026 — NO saved/queued work
+        // anywhere): nothing is stored on this device. The
+        // form stays as typed; send again when connected.
+        setError(
+          "Could not create the demand — no connection. Try again when connected.",
+        );
+      } else {`,
+      ],
+    ]);
+    out = splice(
+      "DemandsApp demand strip",
+      out,
+      `      {/* Queued demands (G22) — composed offline, waiting for the`,
+      `      {/* Queued stock receipts (offline 100%) — recorded offline,`,
+      `      {/* Queued stock receipts (offline 100%) — recorded offline,`,
+    );
+    out = splice(
+      "DemandsApp stock strip",
+      out,
+      `      {/* Queued stock receipts (offline 100%) — recorded offline,`,
+      `      <div className="flex flex-wrap gap-2">
+        {tabs.map(([t, label]) => (`,
+      `      <div className="flex flex-wrap gap-2">
+        {tabs.map(([t, label]) => (`,
+    );
+    if (out.includes("waiting to send") || out.includes("Demand bhej di gayi hai")) {
+      fail("DemandsApp: queued wording still present — failing loudly.");
+    }
+    writeFileSync(file, out);
+    console.log("DemandsApp: demands + receipts connected-only, strips removed.");
+  }
+}
+
+// ===========================================================================
+// 14. InventoryApp.tsx — stock ops: connected-only, nothing
+//     stored on the device (owner, Nov 29 ~20:00). Queued
+//     strip removed; legacy drain stays invisible.
+// ===========================================================================
+
+{
+  const file = join(posRepo, "apps", "app", "app", "inventory", "InventoryApp.tsx");
+  const src = read(file);
+  if (src === null) fail(`Cannot read InventoryApp.tsx (${file})`);
+  if (src.includes("NO saved/queued work")) {
+    console.log("InventoryApp no-queue already patched — skipped.");
+  } else {
+    let out = applyEdits("InventoryApp-noqueue", src, [
+      [
+        "queueStockOp off",
+        `  const queueStockOp = useCallback(
+    async (op: StockOpInput): Promise<StockOp | null> => {
+      const box = stockOutboxRef.current;
+      if (!box) return null;
+      const saved = await box.enqueue({
+        ...op,
+        clientRef: newStockClientRef(),
+      } as StockOpEnqueueInput);
+      setQueuedStockOps(box.list());
+      return saved;
+    },
+    [],
+  );`,
+        `  const queueStockOp = useCallback(
+    async (_op: StockOpInput): Promise<StockOp | null> => {
+      // Desktop (owner, Nov 29 2026 — NO saved/queued work
+      // anywhere): stock changes land directly or fail
+      // plainly; nothing is stored on this device. Callers
+      // show their plain failure when this returns null. The
+      // outbox + drain stay only to land ops queued by OLD
+      // builds (invisibly).
+      return null;
+    },
+    [],
+  );`,
+      ],
+      [
+        "stock drain notice",
+        `          \`Queued stock change\${summary.applied + summary.duplicates > 1 ? "s" : ""} sent — stock is up to date.\`,`,
+        `          \`Stock change\${summary.applied + summary.duplicates > 1 ? "s" : ""} sent — stock is up to date.\`,`,
+      ],
+    ]);
+    out = splice(
+      "InventoryApp stock strip",
+      out,
+      `      {queuedStockOps.length > 0 && (`,
+      `      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Branch">`,
+      `      <div className="flex flex-wrap items-end gap-3">
+        <Field label="Branch">`,
+    );
+    if (out.includes("waiting to send")) {
+      fail("InventoryApp: queued wording still present — failing loudly.");
+    }
+    writeFileSync(file, out);
+    console.log("InventoryApp: stock ops connected-only, strip removed.");
   }
 }
 

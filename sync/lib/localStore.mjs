@@ -27,6 +27,15 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+// Resolve a bundled Postgres tool (see bridge.mjs pgTool): the
+// desktop shell passes DESKTOP_PG_BIN; the bundled bin dir is not
+// on the Windows PATH, so a bare "psql" spawn fails there.
+function pgTool(name) {
+  const dir = process.env.DESKTOP_PG_BIN;
+  if (!dir) return name;
+  return path.join(dir, process.platform === "win32" ? `${name}.exe` : name);
+}
+
 export async function readLocalStore(storePath) {
   try {
     const raw = JSON.parse(await readFile(storePath, "utf8"));
@@ -158,7 +167,7 @@ export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
   const sqlFile = path.join(dir, "pull.sql");
   await writeFile(sqlFile, sql, "utf8");
   try {
-    await execFileAsync("psql", [
+    await execFileAsync(pgTool("psql"), [
       "-h", db.host, "-p", String(db.port),
       "-U", db.user, "-d", db.database,
       "-v", "ON_ERROR_STOP=1", "-q", "-f", sqlFile,

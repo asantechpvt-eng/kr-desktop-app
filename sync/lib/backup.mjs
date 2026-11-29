@@ -12,6 +12,15 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+// Resolve a bundled Postgres tool (see bridge.mjs pgTool): the
+// desktop shell passes DESKTOP_PG_BIN; the bundled bin dir is not
+// on the Windows PATH, so a bare "pg_dump" spawn fails there.
+function pgTool(name) {
+  const dir = process.env.DESKTOP_PG_BIN;
+  if (!dir) return name;
+  return path.join(dir, process.platform === "win32" ? `${name}.exe` : name);
+}
+
 export function stamp(d = new Date()) {
   return d.toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
 }
@@ -25,7 +34,7 @@ export async function runBackup(cfg) {
     try {
       const target = path.join(dir, `${base}.dump`);
       const env = { ...process.env, PGPASSWORD: cfg.localDb.password };
-      await execFileAsync("pg_dump", [
+      await execFileAsync(pgTool("pg_dump"), [
         "-h", cfg.localDb.host, "-p", String(cfg.localDb.port),
         "-U", cfg.localDb.user, "-d", cfg.localDb.database,
         "-F", "c", "-f", target,

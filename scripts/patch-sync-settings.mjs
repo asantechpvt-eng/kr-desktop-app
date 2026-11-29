@@ -111,7 +111,10 @@ function useDesktopSync() {
       const raw: string = await t.core.invoke("save_sync_settings", {
         target,
         email: email.trim(),
-        password: password ? password : null,
+        // Trimmed like the email: a pasted password with a stray
+        // trailing space/newline must not fail login forever
+        // (owner's PC, Nov 29 2026 — "Login failed" with no hint).
+        password: password.trim() ? password.trim() : null,
         enabled,
       });
       apply(raw);
@@ -137,7 +140,15 @@ function useDesktopSync() {
           ? "Sync is already running…"
           : "Sync started — records copy in the background.",
       );
-      setTimeout(() => void load(), 4000);
+      // Poll a few times so the status + Last synced refresh the
+      // moment the background run lands — the status must clear
+      // by itself, never sit stale until the next 60 s tick.
+      for (let i = 1; i <= 6; i++) {
+        setTimeout(() => {
+          void load();
+          void check();
+        }, 5000 * i);
+      }
     } catch {
       setMsg("Could not start sync. Please try again.");
     } finally {

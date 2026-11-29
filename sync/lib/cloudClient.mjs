@@ -3,13 +3,37 @@
 // The cookie is obtained either from env KKR_SYNC_COOKIE, or by logging in
 // once via POST /api/auth/login with KKR_SYNC_EMAIL/KKR_SYNC_PASSWORD and
 // capturing the Set-Cookie header. The cookie value is held in memory only.
+//
+// EVERY request carries a bounded timeout (owner, Nov 29 2026:
+// "sync atkna ni chahye" — sync must never hang). A dead or slow
+// target must fail fast with a clear error, never park the engine
+// (and with it the shell's run lock) for minutes. Defaults: 20 s
+// per request, 60 s for the push legs (a 50-op batch is real work
+// on the server). Override with KKR_SYNC_TIMEOUT_MS (per-request)
+// and KKR_SYNC_PUSH_TIMEOUT_MS (push legs).
+const REQUEST_TIMEOUT_MS = Number(process.env.KKR_SYNC_TIMEOUT_MS || 20_000);
+const PUSH_TIMEOUT_MS = Number(process.env.KKR_SYNC_PUSH_TIMEOUT_MS || 60_000);
+
+async function fetchBounded(url, opts, timeoutMs, label) {
+  try {
+    return await fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      throw new Error(
+        `request timed out after ${Math.round(timeoutMs / 1000)}s — server not responding (${label})`,
+      );
+    }
+    throw e;
+  }
+}
+
 export async function login(baseUrl, email, password) {
-  const res = await fetch(`${baseUrl}/api/auth/login`, {
+  const res = await fetchBounded(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ email, password }),
     redirect: "manual",
-  });
+  }, REQUEST_TIMEOUT_MS, "POST /api/auth/login");
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`login failed: HTTP ${res.status} ${body.slice(0, 200)}`);
@@ -22,13 +46,13 @@ export async function login(baseUrl, email, password) {
 
 export function makeClient(baseUrl, cookie) {
   const headers = { "content-type": "application/json", cookie };
-  async function req(method, p, body) {
-    const res = await fetch(`${baseUrl}${p}`, {
+  async function req(method, p, body, timeoutMs = REQUEST_TIMEOUT_MS) {
+    const res = await fetchBounded(`${baseUrl}${p}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       redirect: "manual",
-    });
+    }, timeoutMs, `${method} ${p}`);
     const text = await res.text().catch(() => "");
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON error page */ }
@@ -39,9 +63,11 @@ export function makeClient(baseUrl, cookie) {
   }
   return {
     // POST /api/till/sync — body { ops } max 50; returns { results: [{clientRef, status, ...}] }
-    pushSales: (ops) => req("POST", "/api/till/sync", { ops }),
+    // Push legs get the longer bound: a 50-op batch is real work
+    // on the server, but it is still BOUNDED (never a hang).
+    pushSales: (ops) => req("POST", "/api/till/sync", { ops }, PUSH_TIMEOUT_MS),
     // POST /api/till/session-ops — same envelope, session-op kinds
-    pushSessionOps: (ops) => req("POST", "/api/till/session-ops", { ops }),
+    pushSessionOps: (ops) => req("POST", "/api/till/session-ops", { ops }, PUSH_TIMEOUT_MS),
     // GET /api/me — { tenant, user: { id, full_name, email, role_name, ... }, ... }
     // The bridge needs user.id: session_open ops must name the SYNC
     // user as opener (the server refuses sales on another cashier's
