@@ -167,6 +167,8 @@ node scripts\patch-waiter-same-order.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-mismatch-never-block.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-connect-button.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------

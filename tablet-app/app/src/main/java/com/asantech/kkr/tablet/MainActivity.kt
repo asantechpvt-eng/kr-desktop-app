@@ -10,6 +10,7 @@ import android.os.Looper
 import android.view.View
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -156,6 +157,10 @@ class MainActivity : AppCompatActivity() {
                 webView.visibility = View.VISIBLE
             }
         }
+
+        // JS bridge for the POS pages (owner, Nov 29 2026): the
+        // in-account Connect button calls KkrTablet.connect().
+        webView.addJavascriptInterface(TabletBridge(), "KkrTablet")
 
         findViewById<Button>(R.id.connect_button).setOnClickListener {
             val raw = hostInput.text.toString()
@@ -487,6 +492,36 @@ class MainActivity : AppCompatActivity() {
             webView.goBack()
         } else {
             super.onBackPressed()
+        }
+    }
+
+    /**
+     * JS bridge for the POS pages (owner, Nov 29 2026): the
+     * in-account Connect button calls KkrTablet.connect() —
+     * a FULL scan-and-connect path: the existing QR scanner
+     * opens; on a successful scan the till host is saved
+     * (same prefs as pre-login pairing) and the POS loads
+     * from that host (onActivityResult) — WebView cookies
+     * persist, so the user stays logged in, and the
+     * keep-alive service holds the connection permanently,
+     * exactly as after pre-login pairing. If the scan is
+     * cancelled, the POS page is left untouched. Never
+     * crashes the POS.
+     */
+    inner class TabletBridge {
+        @JavascriptInterface
+        fun connect() {
+            try {
+                runOnUiThread {
+                    try {
+                        startQrScan()
+                    } catch (e: Exception) {
+                        // Never let a bridge call crash the POS.
+                    }
+                }
+            } catch (e: Exception) {
+                // ignore
+            }
         }
     }
 
