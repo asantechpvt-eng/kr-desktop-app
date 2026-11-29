@@ -1,0 +1,45 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "description": "Client mode (second PC): POS pages served by the TILL PC over the LAN (http://<till-ip>:3000 \u2014 a remote origin to Tauri) \u2014 the same commands as remote-pos.json (version display, Update button, license status/activation + the Activate key gate, app-mode card), so the second PC's own license lock and Settings work exactly like the till's. LAN private ranges only; the window only ever navigates to the paired till.",
+  "identifier": "remote-till",
+  "permissions": [
+    "core:default",
+    "allow-get-last-synced",
+    "allow-open-sync-status",
+    "allow-get-license-status",
+    "allow-get-license-info",
+    "allow-activate-license",
+    "allow-get-app-version",
+    "allow-check-update-now",
+    "allow-check-update-available",
+    "allow-get-till-address",
+    "allow-get-sync-settings",
+    "allow-save-sync-settings",
+    "allow-check-sync-connection",
+    "allow-run-sync-now",
+    "allow-capture-sync-login",
+    "allow-get-app-mode",
+    "allow-set-app-mode",
+    "allow-discover-tills",
+    "allow-check-till-connection"
+  ],
+  "remote": {
+    "urls": [
+      "http://192.168.*.*:3000",
+      "http://192.168.*.*:3000/**",
+      "http://192.168.*:3000",
+      "http://192.168.*:3000/**",
+      "http://10.*.*.*:3000",
+      "http://10.*.*.*:3000/**",
+      "http://10.*:3000",
+      "http://10.*:3000/**",
+      "http://172.*.*.*:3000",
+      "http://172.*.*.*:3000/**",
+      "http://172.*:3000",
+      "http://172.*:3000/**"
+    ]
+  },
+  "windows": [
+    "main"
+  ]
+}

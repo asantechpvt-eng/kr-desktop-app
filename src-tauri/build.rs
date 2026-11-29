@@ -22,6 +22,10 @@ fn main() {
             "check_sync_connection",
             "run_sync_now",
             "capture_sync_login",
+            "get_app_mode",
+            "set_app_mode",
+            "discover_tills",
+            "check_till_connection",
         ]),
     ))
     .expect("failed to run tauri-build");

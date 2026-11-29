@@ -463,6 +463,16 @@ jobs:
           node scripts/patch-sync-login-capture.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-sync-capture.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # App mode (owner, Nov 30 2026): second PC (client mode)
+      # works on the TILL PC's data — Settings "This PC" card +
+      # Server Sync surfaces hidden in client mode. Runs after
+      # patch_sync (anchors on its lines).
+      - name: Patch POS app mode for desktop
+        id: patch_app_mode
+        run: |
+          node scripts/patch-app-mode.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-app-mode.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
@@ -806,6 +816,12 @@ jobs:
                 $syncHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "run_sync_now" -List | Select-Object -First 1
                 if (-not $syncHit) { throw "sync patch missing from bundle (run_sync_now not found)" }
                 Write-Output "SMOKE SYNC PATCH OK"
+                # App mode (owner, Nov 30): the Settings "This PC"
+                # card must be in the bundle — the Tauri invoke
+                # name only exists if the patch landed.
+                $modeHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "get_app_mode" -List | Select-Object -First 1
+                if (-not $modeHit) { throw "app-mode patch missing from bundle (get_app_mode not found)" }
+                Write-Output "SMOKE APP MODE PATCH OK"
                 # Desktop border radius (owner, Nov 28): the 5px
                 # button/field rule must be in the built CSS.
                 $radHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.css -ErrorAction SilentlyContinue | Select-String -Pattern "border-radius:5px!important" -List | Select-Object -First 1

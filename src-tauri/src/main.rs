@@ -36,6 +36,19 @@
 // the ONE subdomain in the settings. The restaurant never depends
 // on that subdomain: all work happens offline on this PC; the copy
 // exists for the AsanAI agent's record answers + backup.
+//
+// App mode (owner, Nov 30 2026): the owner's SECOND PC must work
+// on the SAME data as the till PC — manager Maroof logs in there,
+// adds stock, and the cashier's sales on the till minus that same
+// stock. One database (the till PC's) means the second PC runs NO
+// local Postgres/Node at all: in "client" mode this shell starts
+// no sidecars and simply loads the till PC's POS over the LAN
+// (http://<till-host>:3000), exactly like a tablet. The mode lives
+// in app-mode.json; existing installs default to "till" silently,
+// a fresh install is asked once on the splash, and the choice can
+// be changed later from POS Settings ("This PC" card). Pairing
+// reuses the tablet discovery protocol (UDP :47474, till identity
+// = install-id), so a router IP change heals with no re-pairing.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -44,7 +57,7 @@ use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
     io::{Read, Write},
-    net::TcpStream,
+    net::{TcpStream, ToSocketAddrs, UdpSocket},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock},
@@ -1181,6 +1194,427 @@ fn wait_for_pos_server(timeout: Duration) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// App mode — Till PC vs second PC (client) (owner, Nov 30 2026)
+// ---------------------------------------------------------------------------
+//
+// The owner's second PC must work on the SAME data as the till PC:
+// manager Maroof logs in there, adds stock, and the cashier's sales
+// on the till minus that same stock. That needs ONE database — the
+// till PC's. So this app has two modes:
+//
+//   "till"   — the current behaviour: local Postgres + Node sidecars
+//              on this PC; tablets connect here.
+//   "client" — NO local sidecars and NO local database. The window
+//              loads the till PC's POS over the LAN
+//              (http://<till-host>:3000), exactly like a tablet.
+//              Login, stock, sales — everything is the till's data.
+//
+// The mode lives in app-mode.json in the data dir. Existing
+// installs (no file, but a provisioned cluster/license present)
+// default to "till" silently — their behaviour is untouched. A
+// truly fresh install (no mode file, no cluster, no license) is
+// asked once on the splash screen; the choice is saved forever
+// and can be changed later from POS Settings ("This PC" card) or
+// from the splash while the till is unreachable.
+//
+// Client pairing reuses the tablet discovery protocol: the till
+// broadcasts "KKR-TILL-HERE:<port>:<install-id>" on UDP :47474 and
+// answers "KKR-TILL-DISCOVER" probes. The client saves the till's
+// install-id (its stable identity) + last known address, and
+// follows the identity if the router gives the till a new IP —
+// the same permanent-connection rule as the tablets. A manually
+// typed/pasted address (e.g. the QR text) also works; the
+// install-id is then learned from the till's announcements.
+
+#[derive(Clone, Debug)]
+struct AppMode {
+    mode: String, // "till" | "client"
+    till_host: String,
+    till_port: u16,
+    till_install_id: String,
+}
+
+impl AppMode {
+    fn till() -> Self {
+        AppMode {
+            mode: "till".to_string(),
+            till_host: String::new(),
+            till_port: pos_port(),
+            till_install_id: String::new(),
+        }
+    }
+
+    fn is_client(&self) -> bool {
+        self.mode == "client"
+    }
+}
+
+fn app_mode_path(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("app-mode.json")
+}
+
+fn parse_app_mode(text: &str) -> Option<AppMode> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let mode = v.get("mode")?.as_str()?;
+    if mode != "till" && mode != "client" {
+        return None;
+    }
+    Some(AppMode {
+        mode: mode.to_string(),
+        till_host: v
+            .get("till_host")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        till_port: v
+            .get("till_port")
+            .and_then(|x| x.as_u64())
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|p| *p > 0)
+            .unwrap_or_else(pos_port),
+        till_install_id: v
+            .get("till_install_id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn read_app_mode(app: &AppHandle) -> Option<AppMode> {
+    let text = std::fs::read_to_string(app_mode_path(app)).ok()?;
+    parse_app_mode(&text)
+}
+
+fn write_app_mode(app: &AppHandle, mode: &AppMode) -> Result<(), String> {
+    let dir = data_dir(app);
+    let _ = std::fs::create_dir_all(&dir);
+    let body = serde_json::json!({
+        "mode": mode.mode,
+        "till_host": mode.till_host,
+        "till_port": mode.till_port,
+        "till_install_id": mode.till_install_id,
+    })
+    .to_string();
+    std::fs::write(app_mode_path(app), body).map_err(|e| format!("app-mode.json write: {e}"))
+}
+
+/// True when this install has never run as a till: no provisioned
+/// cluster, no Postgres data dir, no activated license. Mere
+/// launches create install-id.txt / first-run.txt / sidecars.log,
+/// so those deliberately do NOT count — an install that was opened
+/// once and closed before choosing a mode is still fresh.
+fn is_fresh_install(app: &AppHandle) -> bool {
+    let dir = data_dir(app);
+    !dir.join("provisioned.ok").exists()
+        && !dir.join("postgres-data").exists()
+        && !dir.join("license.json").exists()
+}
+
+/// Resolve the mode at startup. Returns (mode, needs_choice):
+/// needs_choice is true only for a fresh install with no saved
+/// mode — the splash asks once. An existing install with no mode
+/// file (every install from before app modes existed) IS the till
+/// PC: record that silently, behaviour untouched.
+fn resolve_app_mode(app: &AppHandle) -> (AppMode, bool) {
+    if let Some(m) = read_app_mode(app) {
+        return (m, false);
+    }
+    if is_fresh_install(app) {
+        return (AppMode::till(), true);
+    }
+    let m = AppMode::till();
+    let _ = write_app_mode(app, &m);
+    (m, false)
+}
+
+fn app_mode_json(app: &AppHandle) -> String {
+    let configured = read_app_mode(app);
+    let m = configured.clone().unwrap_or_else(AppMode::till);
+    serde_json::json!({
+        "mode": m.mode,
+        "till_host": m.till_host,
+        "till_port": m.till_port,
+        "till_install_id": m.till_install_id,
+        "fresh": is_fresh_install(app),
+        "configured": configured.is_some(),
+    })
+    .to_string()
+}
+
+/// Parse a till address as typed/pasted by a human: "192.168.1.5",
+/// "192.168.1.5:3000", "http://192.168.1.5:3000", or a full pasted
+/// QR/login URL. Returns (host, port); port defaults to the POS
+/// port. LAN IPv4 / simple hostnames only (same as the tablets).
+fn parse_till_address(input: &str) -> Option<(String, u16)> {
+    let mut s = input.trim().to_string();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(rest) = s
+        .strip_prefix("http://")
+        .or_else(|| s.strip_prefix("https://"))
+    {
+        s = rest.to_string();
+    }
+    if let Some(idx) = s.find('/') {
+        s.truncate(idx);
+    }
+    if let Some(idx) = s.find('?') {
+        s.truncate(idx);
+    }
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (host, port) = match s.rsplit_once(':') {
+        Some((h, p)) => {
+            if h.is_empty() || p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            (h.to_string(), p.parse::<u16>().ok()?)
+        }
+        None => (s.to_string(), pos_port()),
+    };
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace()) || port == 0 {
+        return None;
+    }
+    Some((host, port))
+}
+
+/// Parse one discovery announcement/reply: "KKR-TILL-HERE:<port>:<install-id>".
+fn parse_discovery_reply(msg: &str) -> Option<(u16, String)> {
+    let rest = msg.trim().strip_prefix("KKR-TILL-HERE:")?;
+    let (port_s, id) = rest.split_once(':')?;
+    let port: u16 = port_s.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some((port, id.trim().to_string()))
+}
+
+/// Find tills on this LAN: broadcast the tablet discovery probe
+/// and listen for replies + the tills' 5-second announcements for
+/// up to `timeout`. Returns (host, port, install-id) per till.
+/// Binds the discovery port itself (to hear announcements); if
+/// that is taken, an ephemeral port still receives probe replies
+/// (the till replies to the sender's address).
+fn discover_tills_blocking(timeout: Duration) -> Vec<(String, u16, String)> {
+    let port = discovery_port();
+    let socket =
+        match UdpSocket::bind(("0.0.0.0", port)).or_else(|_| UdpSocket::bind(("0.0.0.0", 0))) {
+            Ok(s) => s,
+            Err(e) => {
+                log(&format!("Till discovery could not bind UDP ({e})"));
+                return Vec::new();
+            }
+        };
+    let _ = socket.set_broadcast(true);
+    let _ = socket.set_read_timeout(Some(Duration::from_millis(300)));
+    let deadline = Instant::now() + timeout;
+    let mut found: Vec<(String, u16, String)> = Vec::new();
+    let mut last_probe = Instant::now() - Duration::from_secs(1);
+    let mut buf = [0u8; 256];
+    while Instant::now() < deadline {
+        if last_probe.elapsed() >= Duration::from_millis(700) {
+            let _ = socket.send_to(DISCOVERY_PROBE.as_bytes(), ("255.255.255.255", port));
+            last_probe = Instant::now();
+        }
+        match socket.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let msg = String::from_utf8_lossy(&buf[..n]);
+                if let Some((p, id)) = parse_discovery_reply(&msg) {
+                    let host = src.ip().to_string();
+                    if !found
+                        .iter()
+                        .any(|(h, pp, i)| *h == host && *pp == p && *i == id)
+                    {
+                        found.push((host, p, id));
+                    }
+                }
+            }
+            Err(_) => {
+                // Read-timeout tick, or Windows surfacing an ICMP
+                // port-unreachable as WSAECONNRESET — keep listening.
+            }
+        }
+    }
+    found
+}
+
+/// True when the till's POS answers HTTP 200 on /login at host:port.
+/// A plain TCP connect is not enough (any service could hold the
+/// port) — the login page is the POS's own proof of life.
+fn check_till_http(host: &str, port: u16, timeout: Duration) -> bool {
+    let addr = match format!("{host}:{port}").to_socket_addrs() {
+        Ok(mut it) => match it.next() {
+            Some(a) => a,
+            None => return false,
+        },
+        Err(_) => return false,
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    let req = format!("GET /login HTTP/1.0\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 64];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            head.starts_with("HTTP/1.1 200") || head.starts_with("HTTP/1.0 200")
+        }
+        _ => false,
+    }
+}
+
+/// Current app mode as JSON (splash + POS Settings "This PC" card).
+#[tauri::command]
+fn get_app_mode(app: AppHandle) -> String {
+    app_mode_json(&app)
+}
+
+/// Save the app mode. With restart=true the app relaunches into
+/// the new mode at once (mode switches from Settings); with
+/// restart=false only the file is updated (fresh-install choice —
+/// the parked startup thread picks it up — and till-address
+/// healing while the POS page is already loaded).
+#[tauri::command]
+fn set_app_mode(
+    app: AppHandle,
+    mode: String,
+    till_host: Option<String>,
+    till_port: Option<u16>,
+    till_install_id: Option<String>,
+    restart: Option<bool>,
+) -> Result<String, String> {
+    let mode = mode.trim().to_lowercase();
+    if mode != "till" && mode != "client" {
+        return Err(format!("unknown mode: {mode}"));
+    }
+    let mut m = AppMode {
+        mode: mode.clone(),
+        till_host: String::new(),
+        till_port: pos_port(),
+        till_install_id: String::new(),
+    };
+    if mode == "client" {
+        if let Some(raw) = till_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let (host, port) =
+                parse_till_address(raw).ok_or_else(|| format!("bad till address: {raw}"))?;
+            m.till_host = host;
+            m.till_port = till_port.filter(|p| *p > 0).unwrap_or(port);
+        } else if let Some(p) = till_port.filter(|p| *p > 0) {
+            m.till_port = p;
+        }
+        m.till_install_id = till_install_id.unwrap_or_default().trim().to_string();
+    }
+    write_app_mode(&app, &m)?;
+    log(&format!(
+        "App mode set to {} (till {}:{}, id {})",
+        m.mode, m.till_host, m.till_port, m.till_install_id
+    ));
+    if restart.unwrap_or(false) {
+        app.restart();
+    }
+    Ok("saved".to_string())
+}
+
+/// Tills found on this LAN right now, as a JSON array of
+/// {host, port, install_id} (splash pairing screen).
+#[tauri::command]
+async fn discover_tills() -> String {
+    let found = tauri::async_runtime::spawn_blocking(|| {
+        discover_tills_blocking(Duration::from_millis(2500))
+    })
+    .await
+    .unwrap_or_default();
+    let list: Vec<serde_json::Value> = found
+        .into_iter()
+        .map(|(host, port, id)| serde_json::json!({ "host": host, "port": port, "install_id": id }))
+        .collect();
+    serde_json::Value::Array(list).to_string()
+}
+
+/// "ok" when the till POS answers at host:port, else "error:...".
+#[tauri::command]
+async fn check_till_connection(host: String, port: Option<u16>) -> String {
+    let (h, p) = match parse_till_address(&host) {
+        Some((h, p)) => (h, port.filter(|x| *x > 0).unwrap_or(p)),
+        None => return "error:bad_address".to_string(),
+    };
+    let ok = tauri::async_runtime::spawn_blocking(move || {
+        check_till_http(&h, p, Duration::from_secs(3))
+    })
+    .await
+    .unwrap_or(false);
+    if ok {
+        "ok".to_string()
+    } else {
+        "error:unreachable".to_string()
+    }
+}
+
+/// Client-mode startup: no sidecars, no local database — show the
+/// window (the splash connects to the till and navigates) and run
+/// the identity watcher so a router IP change heals by itself.
+fn run_client_mode(app: &AppHandle) {
+    let mode = read_app_mode(app).unwrap_or_else(AppMode::till);
+    log(&format!(
+        "Second PC (client) mode — POS loads from the Till PC at {}:{} (no local database on this PC)",
+        mode.till_host, mode.till_port
+    ));
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+    }
+    // Identity watcher (the tablets' permanent-connection rule,
+    // for this PC): if the saved address stops answering, look
+    // for the SAME till (by install-id) at a new address and
+    // follow it. Never navigates while the saved address works,
+    // so a live session is never yanked.
+    let handle = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(15));
+        let cur = match read_app_mode(&handle) {
+            Some(m)
+                if m.is_client() && !m.till_install_id.is_empty() && !m.till_host.is_empty() =>
+            {
+                m
+            }
+            _ => continue,
+        };
+        if check_till_http(&cur.till_host, cur.till_port, Duration::from_secs(2)) {
+            continue;
+        }
+        for (host, port, id) in discover_tills_blocking(Duration::from_secs(2)) {
+            if id == cur.till_install_id && (host != cur.till_host || port != cur.till_port) {
+                let mut updated = cur.clone();
+                updated.till_host = host.clone();
+                updated.till_port = port;
+                let _ = write_app_mode(&handle, &updated);
+                log(&format!(
+                    "Till PC found at a new address {host}:{port} (same till) — following it"
+                ));
+                if let Some(window) = handle.get_webview_window("main") {
+                    if let Ok(url) = format!("http://{host}:{port}/login").parse::<tauri::Url>() {
+                        let _ = window.navigate(url);
+                    }
+                }
+                break;
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // AsanHub / AsanPrint sidecar (optional — only if bundled)
 // ---------------------------------------------------------------------------
 
@@ -1974,6 +2408,11 @@ fn save_sync_settings(
 /// "unreachable" and records it for get_sync_settings.
 #[tauri::command]
 fn check_sync_connection(app: AppHandle) -> String {
+    // Client mode (second PC): there is no local database to sync
+    // — the till PC does the syncing. Never spawn the engine here.
+    if read_app_mode(&app).map(|m| m.is_client()).unwrap_or(false) {
+        return "client_mode".to_string();
+    }
     let status = match run_sync_process(&app, "check") {
         Ok(line) => {
             let parsed: Result<serde_json::Value, _> = serde_json::from_str(&line);
@@ -2001,6 +2440,11 @@ fn check_sync_connection(app: AppHandle) -> String {
 /// Returns "started" or "already_running".
 #[tauri::command]
 fn run_sync_now(app: AppHandle) -> String {
+    // Client mode (second PC): no local database — the till PC
+    // syncs. Never spawn the engine here.
+    if read_app_mode(&app).map(|m| m.is_client()).unwrap_or(false) {
+        return "client_mode".to_string();
+    }
     use std::sync::atomic::Ordering;
     if SYNC_RUNNING.load(Ordering::SeqCst) {
         return "already_running".to_string();
@@ -2029,6 +2473,11 @@ fn run_sync_now(app: AppHandle) -> String {
 /// Returns "stored" | "kept" | "skipped" | "skipped_role" | "error".
 #[tauri::command]
 fn capture_sync_login(app: AppHandle, email: String, password: String) -> String {
+    // Client mode (second PC): sign-ins here happen against the
+    // TILL's database and this PC never syncs — store nothing.
+    if read_app_mode(&app).map(|m| m.is_client()).unwrap_or(false) {
+        return "skipped_client_mode".to_string();
+    }
     let email = email.trim().to_string();
     if email.is_empty() || password.is_empty() || email.len() > 200 {
         return "skipped".to_string();
@@ -2099,7 +2548,14 @@ fn get_app_version() -> String {
 /// socket sends nothing, it only picks the outbound interface).
 /// Falls back to 127.0.0.1 if no LAN interface is up.
 #[tauri::command]
-fn get_till_address() -> String {
+fn get_till_address(app: AppHandle) -> String {
+    // Client mode (second PC): the QR must point tablets at the
+    // REAL till this PC is connected to, never at this PC.
+    if let Some(m) = read_app_mode(&app) {
+        if m.is_client() && !m.till_host.is_empty() {
+            return format!("http://{}:{}", m.till_host, m.till_port);
+        }
+    }
     let ip = std::net::UdpSocket::bind("0.0.0.0:0")
         .and_then(|s| {
             s.connect("8.8.8.8:80")?;
@@ -2312,7 +2768,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now, capture_sync_login])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now, capture_sync_login, get_app_mode, set_app_mode, discover_tills, check_till_connection])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
@@ -2331,6 +2787,39 @@ fn main() {
                 // process exits and the installer relaunches the app —
                 // sidecars must not start underneath an update.
                 check_and_install_update(&handle);
+                // App mode (owner, Nov 30): Till PC vs second PC
+                // (client). Resolved before anything creates files,
+                // so the fresh-install check stays honest. Existing
+                // installs resolve to "till" silently (resolve_app_mode
+                // records it); only a truly fresh install is asked,
+                // once, on the splash — no sidecar has started yet,
+                // so either choice is clean. set_app_mode writes
+                // app-mode.json; this thread simply waits for it.
+                let (resolved_mode, needs_choice) = resolve_app_mode(&handle);
+                let app_mode = if needs_choice {
+                    log("Fresh install — waiting for the Till PC / second PC choice on the splash screen");
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.show();
+                    }
+                    loop {
+                        std::thread::sleep(Duration::from_millis(500));
+                        if let Some(m) = read_app_mode(&handle) {
+                            break m;
+                        }
+                    }
+                } else {
+                    resolved_mode
+                };
+                if app_mode.is_client() {
+                    // Second PC: no Postgres, no Node, no discovery
+                    // responder (a client must never announce itself
+                    // as a till), no sync — the window loads the till
+                    // PC's POS. The license lock still applies via
+                    // the POS gate calling this shell over IPC.
+                    run_client_mode(&handle);
+                    return;
+                }
+                log("Till PC mode — starting local sidecars");
                 // License lock (owner, Nov 27 evening): the lock lives
                 // in the POS now — after login, an expired app shows
                 // the "Activate key" page over everything, and the

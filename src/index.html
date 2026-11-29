@@ -7,20 +7,81 @@
   <style>
     body { margin: 0; height: 100vh; display: flex; align-items: center; justify-content: center;
            background: #fbf7f0; color: #3a2a12; font-family: system-ui, sans-serif; }
-    .box { text-align: center; }
+    .box { text-align: center; max-width: 560px; padding: 24px; }
     h1 { color: #b45309; margin: 0 0 8px; }
     p { margin: 4px 0; }
     .spin { margin: 24px auto; width: 32px; height: 32px; border-radius: 50%;
             border: 4px solid #e8dcc8; border-top-color: #b45309; animation: s 1s linear infinite; }
     @keyframes s { to { transform: rotate(360deg); } }
+    .hidden { display: none !important; }
+    .bigbtn { display: block; width: 100%; margin: 12px 0; padding: 16px 20px; font-size: 17px;
+              font-weight: 700; border-radius: 12px; border: 2px solid #b45309; cursor: pointer;
+              background: #b45309; color: #fff; }
+    .bigbtn.alt { background: #fff; color: #b45309; }
+    .bigbtn:disabled { opacity: .5; cursor: default; }
+    .smallbtn { padding: 10px 16px; font-size: 14px; font-weight: 600; border-radius: 10px;
+                border: 1.5px solid #b45309; background: #fff; color: #b45309; cursor: pointer; margin: 4px; }
+    .smallbtn.primary { background: #b45309; color: #fff; }
+    .linkbtn { background: none; border: none; color: #b45309; font-size: 13px; font-weight: 600;
+               cursor: pointer; text-decoration: underline; margin: 6px 4px; padding: 4px; }
+    input[type="text"] { width: 100%; box-sizing: border-box; padding: 12px 14px; font-size: 16px;
+                         border: 1.5px solid #d8c9a8; border-radius: 10px; margin: 8px 0; }
+    .tillrow { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+               background: #fff; border: 1.5px solid #e8dcc8; border-radius: 12px; padding: 12px 16px; margin: 8px 0; }
+    .tillrow .addr { font-weight: 700; font-size: 16px; }
+    .err { color: #b91c1c; font-weight: 600; }
+    .muted { color: #7a6a4a; font-size: 13px; }
   </style>
 </head>
 <body>
   <div class="box">
     <h1>KKR Desktop POS</h1>
-    <div class="spin"></div>
-    <p id="status">POS server start ho raha hai…</p>
-    <p><small>Agar ye screen 1 minute se zyada rahe to app band kar ke dobara kholein.</small></p>
+
+    <!-- Loading / till starting (default) -->
+    <div id="view-loading">
+      <div class="spin"></div>
+      <p id="status">POS server start ho raha hai…</p>
+      <p><small>Agar ye screen 1 minute se zyada rahe to app band kar ke dobara kholein.</small></p>
+    </div>
+
+    <!-- Fresh install: one-time choice -->
+    <div id="view-choice" class="hidden">
+      <p style="font-size:17px;font-weight:700;">Ye PC konsa hai?</p>
+      <p class="muted">Ek dafa select karein — baad mein Settings se badal sakte hain.</p>
+      <button class="bigbtn" id="btn-till">Ye Till PC hai</button>
+      <p class="muted">Cashier isi PC par order punch karega. Sara data isi PC par rahega.</p>
+      <button class="bigbtn alt" id="btn-client">Till PC se connect karein (doosra PC)</button>
+      <p class="muted">Manager/owner ke liye — ye PC Till PC ke data par kaam karega. Stock yahan add hoga, till par sale se minus hoga — ek hi data.</p>
+    </div>
+
+    <!-- Pairing: find / enter the till -->
+    <div id="view-pairing" class="hidden">
+      <p style="font-size:17px;font-weight:700;">Till PC se connect karein</p>
+      <p id="pairing-status" class="muted">Till PC dhundha ja raha hai…</p>
+      <div id="till-list"></div>
+      <button class="smallbtn" id="btn-rediscover">Dobara dhundhein</button>
+      <p class="muted" style="margin-top:16px;">Ya Till PC ka address likhein (Till PC ki Settings mein QR ke neechay likha hota hai):</p>
+      <input type="text" id="manual-addr" placeholder="192.168.1.5" autocomplete="off" />
+      <button class="smallbtn primary" id="btn-manual-connect">Connect karein</button>
+      <p id="pairing-error" class="err hidden"></p>
+      <div style="margin-top:18px;">
+        <button class="linkbtn" id="btn-pairing-back">Wapas</button>
+        <button class="linkbtn hidden" id="btn-pairing-tillmode">Is PC ko Till PC banayein</button>
+      </div>
+    </div>
+
+    <!-- Client mode: connecting to the saved till -->
+    <div id="view-connecting" class="hidden">
+      <div class="spin"></div>
+      <p id="connecting-status">Till PC se connect ho raha hai…</p>
+      <p class="muted" id="connecting-addr"></p>
+      <div id="connecting-tools" class="hidden" style="margin-top:14px;">
+        <p class="muted">Till PC on hai? Dono PC same Wi-Fi / network par honay chahiyein.</p>
+        <button class="smallbtn" id="btn-change-till">Till PC badlein</button>
+        <button class="smallbtn" id="btn-become-till">Is PC ko Till PC banayein</button>
+      </div>
+    </div>
+
     <p><small id="version"></small></p>
   </div>
   <script>
@@ -28,9 +89,200 @@
       function invoke(cmd, args) {
         return window.__TAURI__.core.invoke(cmd, args || {});
       }
+      function show(id) {
+        ["view-loading", "view-choice", "view-pairing", "view-connecting"].forEach(function (v) {
+          document.getElementById(v).classList.toggle("hidden", v !== id);
+        });
+      }
+      function loginUrl(host, port) { return "http://" + host + ":" + port + "/login"; }
+
+      var mode = null; // parsed get_app_mode JSON
+      var connectTimer = null;
+      var discoverTimer = null;
+      var unreachableSince = 0;
+
+      function stopTimers() {
+        if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
+        if (discoverTimer) { clearInterval(discoverTimer); discoverTimer = null; }
+      }
+
+      // ---- Pairing -----------------------------------------------------
+      function pairingError(msg) {
+        var el = document.getElementById("pairing-error");
+        el.textContent = msg;
+        el.classList.remove("hidden");
+      }
+      function connectTo(host, port, installId) {
+        document.getElementById("pairing-error").classList.add("hidden");
+        document.getElementById("pairing-status").textContent = "Connect ho raha hai…";
+        invoke("check_till_connection", { host: host, port: port }).then(function (r) {
+          if (r === "ok") {
+            return invoke("set_app_mode", {
+              mode: "client", tillHost: host, tillPort: port,
+              tillInstallId: installId || "", restart: false
+            }).then(function () {
+              stopTimers();
+              window.location.replace(loginUrl(host, port));
+            });
+          }
+          document.getElementById("pairing-status").textContent = "Till PC dhundha ja raha hai…";
+          pairingError("Is address par Till PC nahi mila — Till PC on hai? Dono PC same Wi-Fi / network par hon.");
+        }).catch(function () {
+          pairingError("Connect nahi ho saka — dobara try karein.");
+        });
+      }
+      function discover() {
+        document.getElementById("pairing-status").textContent = "Till PC dhundha ja raha hai…";
+        invoke("discover_tills").then(function (raw) {
+          var tills = [];
+          try { tills = JSON.parse(raw); } catch (e) {}
+          var list = document.getElementById("till-list");
+          list.innerHTML = "";
+          if (!tills.length) {
+            document.getElementById("pairing-status").textContent =
+              "Koi Till PC nahi mila — Till PC on karke \"Dobara dhundhein\" dabayein, ya neechay address likhein.";
+            return;
+          }
+          document.getElementById("pairing-status").textContent = "Till PC mil gaya — connect karein:";
+          tills.forEach(function (t) {
+            var row = document.createElement("div");
+            row.className = "tillrow";
+            var addr = document.createElement("span");
+            addr.className = "addr";
+            addr.textContent = "Till PC — " + t.host;
+            var btn = document.createElement("button");
+            btn.className = "smallbtn primary";
+            btn.textContent = "Connect karein";
+            btn.onclick = function () { connectTo(t.host, t.port, t.install_id); };
+            row.appendChild(addr);
+            row.appendChild(btn);
+            list.appendChild(row);
+          });
+        }).catch(function () {
+          document.getElementById("pairing-status").textContent =
+            "Till PC nahi mila — neechay address likh kar connect karein.";
+        });
+      }
+      function showPairing(fromChoice) {
+        stopTimers();
+        show("view-pairing");
+        document.getElementById("btn-pairing-back").classList.toggle("hidden", !fromChoice);
+        document.getElementById("btn-pairing-tillmode").classList.toggle("hidden", !!fromChoice);
+        discover();
+      }
+
+      // ---- Client connecting -------------------------------------------
+      function tryConnect() {
+        if (!mode || !mode.till_host) return;
+        invoke("check_till_connection", { host: mode.till_host, port: mode.till_port }).then(function (r) {
+          if (r === "ok") {
+            stopTimers();
+            window.location.replace(loginUrl(mode.till_host, mode.till_port));
+          } else if (!unreachableSince) {
+            unreachableSince = Date.now();
+          } else if (Date.now() - unreachableSince > 15000) {
+            document.getElementById("connecting-tools").classList.remove("hidden");
+          }
+        }).catch(function () {});
+      }
+      function healByIdentity() {
+        if (!mode) return;
+        invoke("discover_tills").then(function (raw) {
+          var tills = [];
+          try { tills = JSON.parse(raw); } catch (e) {}
+          tills.forEach(function (t) {
+            var sameTill = mode.till_install_id && t.install_id === mode.till_install_id;
+            var sameHost = t.host === mode.till_host;
+            if (sameTill && (t.host !== mode.till_host || t.port !== mode.till_port)) {
+              // Router gave the till a new IP — follow the SAME till.
+              mode.till_host = t.host; mode.till_port = t.port;
+              invoke("set_app_mode", {
+                mode: "client", tillHost: t.host, tillPort: t.port,
+                tillInstallId: t.install_id, restart: false
+              }).catch(function () {});
+              document.getElementById("connecting-addr").textContent = "Till PC: " + t.host;
+              tryConnect();
+            } else if (!mode.till_install_id && sameHost && t.install_id) {
+              // Manually paired earlier — learn the till's identity
+              // now so future IP changes heal by themselves.
+              mode.till_install_id = t.install_id;
+              invoke("set_app_mode", {
+                mode: "client", tillHost: mode.till_host, tillPort: mode.till_port,
+                tillInstallId: t.install_id, restart: false
+              }).catch(function () {});
+            }
+          });
+        }).catch(function () {});
+      }
+      function showConnecting() {
+        show("view-connecting");
+        document.getElementById("connecting-addr").textContent = "Till PC: " + mode.till_host;
+        unreachableSince = 0;
+        tryConnect();
+        healByIdentity();
+        connectTimer = setInterval(tryConnect, 4000);
+        discoverTimer = setInterval(healByIdentity, 20000);
+      }
+
+      // ---- Wiring --------------------------------------------------------
+      document.getElementById("btn-till").onclick = function () {
+        invoke("set_app_mode", { mode: "till", restart: false }).then(function () {
+          show("view-loading");
+        }).catch(function () {});
+      };
+      document.getElementById("btn-client").onclick = function () { showPairing(true); };
+      document.getElementById("btn-rediscover").onclick = discover;
+      document.getElementById("btn-manual-connect").onclick = function () {
+        var raw = document.getElementById("manual-addr").value.trim();
+        if (!raw) { pairingError("Pehle Till PC ka address likhein."); return; }
+        // check_till_connection parses the address (IP, IP:port or
+        // a pasted URL); set_app_mode stores the parsed host/port.
+        invoke("check_till_connection", { host: raw }).then(function (r) {
+          if (r === "ok") {
+            invoke("set_app_mode", { mode: "client", tillHost: raw, restart: false }).then(function () {
+              return invoke("get_app_mode");
+            }).then(function (rawMode) {
+              var m = JSON.parse(rawMode);
+              stopTimers();
+              window.location.replace(loginUrl(m.till_host, m.till_port));
+            }).catch(function () { pairingError("Connect nahi ho saka — dobara try karein."); });
+          } else {
+            pairingError("Is address par Till PC nahi mila — address check karein, Till PC on ho, dono PC same Wi-Fi / network par hon.");
+          }
+        }).catch(function () { pairingError("Connect nahi ho saka — dobara try karein."); });
+      };
+      document.getElementById("btn-pairing-back").onclick = function () { show("view-choice"); };
+      document.getElementById("btn-pairing-tillmode").onclick = function () {
+        if (window.confirm("Is PC ko Till PC bana dein? Is PC par naya local data banega aur app restart hogi.")) {
+          invoke("set_app_mode", { mode: "till", restart: true }).catch(function () {});
+        }
+      };
+      document.getElementById("btn-change-till").onclick = function () { showPairing(false); };
+      document.getElementById("btn-become-till").onclick = function () {
+        if (window.confirm("Is PC ko Till PC bana dein? Is PC par naya local data banega aur app restart hogi.")) {
+          invoke("set_app_mode", { mode: "till", restart: true }).catch(function () {});
+        }
+      };
+
+      // ---- Boot ----------------------------------------------------------
+      if (!window.__TAURI__ || !window.__TAURI__.core) return; // plain browser preview
       invoke('get_app_version').then(function (v) {
         document.getElementById('version').textContent = 'Version ' + v;
       }).catch(function () {});
+      invoke("get_app_mode").then(function (raw) {
+        mode = JSON.parse(raw);
+        if (!mode.configured && mode.fresh) {
+          show("view-choice");
+        } else if (mode.mode === "client" && mode.till_host) {
+          showConnecting();
+        } else if (mode.mode === "client") {
+          showPairing(false);
+        }
+        // Till mode: stay on the loading view — the shell navigates
+        // to the POS login when the local server is up.
+      }).catch(function () {
+        // Shell unreachable — stay on the loading view.
+      });
     })();
   </script>
 </body>

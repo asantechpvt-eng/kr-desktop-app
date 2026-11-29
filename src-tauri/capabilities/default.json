@@ -17,7 +17,11 @@
     "allow-save-sync-settings",
     "allow-check-sync-connection",
     "allow-run-sync-now",
-    "allow-capture-sync-login"
+    "allow-capture-sync-login",
+    "allow-get-app-mode",
+    "allow-set-app-mode",
+    "allow-discover-tills",
+    "allow-check-till-connection"
   ],
   "windows": [
     "main"
