@@ -175,6 +175,22 @@ node scripts\patch-mobile-header.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-remove-local-hub.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-waiter-no-order-queue.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-demands-all-roles.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-demand-connect-prompt.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-remove-queue-system.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-classic-entry-gap.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-connected-devices.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-connect-state-fix.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-header-tools.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------
@@ -267,6 +283,7 @@ copy /y db-init\seed-first-run.sql installer\package\resources\db-init\ >nul
 copy /y db-init\900_desktop_live_schema_parity.sql installer\package\resources\db-init\ >nul
 copy /y db-init\901_desktop_demand_client_sent_at.sql installer\package\resources\db-init\ >nul
 copy /y db-init\902_desktop_data_reset_month_closing.sql installer\package\resources\db-init\ >nul
+copy /y db-init\903_desktop_demands_read_roles.sql installer\package\resources\db-init\ >nul
 copy /y db-init\seed-extra.sql installer\package\resources\db-init\ >nul
 if errorlevel 1 goto :fail
 

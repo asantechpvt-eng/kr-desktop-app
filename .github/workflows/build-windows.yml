@@ -344,6 +344,78 @@ jobs:
           node scripts/patch-remove-local-hub.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-localhub.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Waiter NO-ORDER-QUEUE (owner, Nov 29 2026): the waiter
+      # order queue code is removed from the desktop build —
+      # disconnected send = Connect prompt, cart intact, nothing
+      # queued. Runs after patch_localhub (anchors on its output).
+      - name: Patch POS waiter no-order-queue for desktop
+        id: patch_noqueue
+        run: |
+          node scripts/patch-waiter-no-order-queue.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-noqueue.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Demands visible to all working roles (owner, Nov 29
+      # 2026): purchaser/owner/manager/cashier see demands when
+      # they open the system. Nav + registry default here; the
+      # stored-row flip is db-init/903 + the seed row.
+      - name: Patch POS demands all-roles for desktop
+        id: patch_demands_roles
+        run: |
+          node scripts/patch-demands-all-roles.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-demands-roles.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Demand disconnected-send popup (owner, Nov 29 2026):
+      # "apka mobile connect ni h" + Connect button on the
+      # section demand send; demand save/auto-send untouched.
+      - name: Patch POS demand connect prompt for desktop
+        id: patch_demand_prompt
+        run: |
+          node scripts/patch-demand-connect-prompt.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-demand-prompt.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # NO queued system at all (owner, Nov 29 2026): every
+      # enqueue entry point removed; punches land directly
+      # with in-memory retry; queued UI removed. Legacy drains
+      # stay invisible; demand delivery stays.
+      - name: Patch POS remove queue system for desktop
+        id: patch_noqueue_system
+        run: |
+          node scripts/patch-remove-queue-system.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-noqueue-system.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Classic counter dead space (owner, Nov 29 2026): the
+      # grid starts right below the entry row.
+      - name: Patch POS Classic entry gap for desktop
+        id: patch_classic_gap
+        run: |
+          node scripts/patch-classic-entry-gap.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-classic-gap.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Connected devices with the QR (owner, Nov 29 2026):
+      # heartbeat presence + list beside both QR surfaces.
+      - name: Patch POS connected devices for desktop
+        id: patch_devices
+        run: |
+          node scripts/patch-connected-devices.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-devices.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Connect-state fix (owner bug, Nov 29 2026): Connected
+      # must reflect the real paired state — never by default.
+      - name: Patch POS connect state fix for desktop
+        id: patch_connect_state
+        run: |
+          node scripts/patch-connect-state-fix.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-connect-state.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Header tools (owner, Nov 29 2026): no separate bar —
+      # QR icon + license days + sync live compactly in the
+      # AppShell top bar.
+      - name: Patch POS header tools for desktop
+        id: patch_header_tools
+        run: |
+          node scripts/patch-header-tools.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-header-tools.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
@@ -457,6 +529,10 @@ jobs:
             # Data Reset + Month Closing (Nov 29): the 902 file adds
             # data_reset_log + month_closings (+ DELETE grants).
             Copy-Item db-init/902_desktop_data_reset_month_closing.sql installer/package/resources/db-init/
+            # Demands visible to all four roles (Nov 29): the 903
+            # file flips demands_read on for owner/manager/
+            # purchaser/cashier on existing installs.
+            Copy-Item db-init/903_desktop_demands_read_roles.sql installer/package/resources/db-init/
             Copy-Item db-init/seed-extra.sql installer/package/resources/db-init/
             # Bundled menu photos (live KKR media volume, committed under
             # media/<tenant>/). The seed's menu_items.image_url values
@@ -610,6 +686,13 @@ jobs:
               & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -v ON_ERROR_STOP=1 -q -c "SELECT allow_price_change FROM menu_items LIMIT 1;" | Out-Null
               if ($LASTEXITCODE -ne 0) { throw "price flag check failed: menu_items.allow_price_change missing" }
               Write-Output "SMOKE PRICE FLAG OK"
+              # Demands visible to all working roles (Nov 29):
+              # the cashier's stored demands_read row must be ON
+              # (seed row + migration 903) or the cashier cannot
+              # read the demand book.
+              $demRead = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT allowed FROM role_permissions WHERE role = 'cashier' AND feature_key = 'inventory.demands_read';"
+              if ("$demRead".Trim() -ne "t") { throw "demands read check failed: cashier inventory.demands_read = $demRead (expected t)" }
+              Write-Output "SMOKE DEMANDS READ ROLES OK"
               $ucount = & "$pkg\postgres\bin\psql.exe" -w -h 127.0.0.1 -p 55432 -U postgres -d kkr_desktop -t -A -c "SELECT count(*) FROM users;"
               if ([int]$ucount -lt 42) { throw "expected >=42 seeded users (KKR original staff), got $ucount" }
               Write-Output "SMOKE USERS OK: $ucount users seeded"
@@ -830,6 +913,59 @@ jobs:
                 $tapHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Tap again to remove" -SimpleMatch -List | Select-Object -First 1
                 if ($tapHit) { throw "two-tap Remove copy still in bundle (one-tap Remove missing)" }
                 Write-Output "SMOKE LOCAL HUB REMOVED OK"
+                # Waiter NO-ORDER-QUEUE (owner, Nov 29): the
+                # disconnected-send notice must be in the bundle;
+                # the queue error copy and the old auto-send
+                # prompt copy must be GONE (queue code removed).
+                $noQueueHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "order isi screen par hai" -SimpleMatch -List | Select-Object -First 1
+                if (-not $noQueueHit) { throw "waiter no-order-queue patch missing from bundle (order isi screen par hai not found)" }
+                $queueErrHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Could not queue the order" -SimpleMatch -List | Select-Object -First 1
+                if ($queueErrHit) { throw "waiter order queue code still in bundle (Could not queue the order found)" }
+                $autoSendHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "khud chala jayega" -SimpleMatch -List | Select-Object -First 1
+                if ($autoSendHit) { throw "old auto-send prompt copy still in bundle (khud chala jayega found)" }
+                Write-Output "SMOKE WAITER NO ORDER QUEUE OK"
+                # Demand disconnected-send popup (owner, Nov 29):
+                # the "apka mobile connect ni h" popup must be in
+                # the bundle.
+                $demandPromptHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "apka mobile connect ni h" -SimpleMatch -List | Select-Object -First 1
+                if (-not $demandPromptHit) { throw "demand connect prompt missing from bundle (apka mobile connect ni h not found)" }
+                Write-Output "SMOKE DEMAND CONNECT PROMPT OK"
+                # NO queued system at all (owner, Nov 29): direct
+                # landing copy in, every queued label out.
+                $directHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "The customer change is saved." -SimpleMatch -List | Select-Object -First 1
+                if (-not $directHit) { throw "direct-landing copy missing from bundle (The customer change is saved. not found)" }
+                $qtsHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "QUEUED TO SYNC" -SimpleMatch -List | Select-Object -First 1
+                if ($qtsHit) { throw "QUEUED TO SYNC still in bundle (queue system not removed)" }
+                $qts2Hit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "queued to sync" -SimpleMatch -List | Select-Object -First 1
+                if ($qts2Hit) { throw "queued to sync still in bundle (queue system not removed)" }
+                $netHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Net aate hi jayega" -SimpleMatch -List | Select-Object -First 1
+                if ($netHit) { throw "Net aate hi jayega still in bundle (queue system not removed)" }
+                Write-Output "SMOKE NO QUEUE SYSTEM OK"
+                # Classic entry gap (owner, Nov 29): the Added
+                # note is an absolute overlay now; the fixed-height
+                # dead band must be gone.
+                $gapHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-added-note pointer-events-none absolute" -SimpleMatch -List | Select-Object -First 1
+                if (-not $gapHit) { throw "Classic entry-gap fix missing from bundle (overlay note not found)" }
+                $deadHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "desktop-added-note mt-0.5 h-4" -SimpleMatch -List | Select-Object -First 1
+                if ($deadHit) { throw "Classic fixed-height dead band still in bundle" }
+                Write-Output "SMOKE CLASSIC ENTRY GAP OK"
+                # Connected devices (owner, Nov 29): the list
+                # marker + heartbeat endpoint must be in the bundle.
+                $devHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connected-devices" -SimpleMatch -List | Select-Object -First 1
+                if (-not $devHit) { throw "connected-devices list missing from bundle (data-desktop-connected-devices not found)" }
+                $hbHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "/api/presence" -SimpleMatch -List | Select-Object -First 1
+                if (-not $hbHit) { throw "presence heartbeat missing from bundle (/api/presence not found)" }
+                Write-Output "SMOKE CONNECTED DEVICES OK"
+                # Connect-state fix (owner bug, Nov 29): the real
+                # paired-state check must be in the bundle.
+                $csHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "hasSavedConnection" -SimpleMatch -List | Select-Object -First 1
+                if (-not $csHit) { throw "connect-state fix missing from bundle (hasSavedConnection not found)" }
+                Write-Output "SMOKE CONNECT STATE OK"
+                # Header tools (owner, Nov 29): tools in the top
+                # bar, no separate bar.
+                $htHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-header-tools" -SimpleMatch -List | Select-Object -First 1
+                if (-not $htHit) { throw "header tools missing from bundle (data-desktop-header-tools not found)" }
+                Write-Output "SMOKE HEADER TOOLS OK"
                 # Mobile header + local wording (owner, Nov 29):
                 # the wrapping phone row and the cashier-screen
                 # tablet QR must be in the bundle; the status
