@@ -2,16 +2,17 @@
 //  - Candela-style entry row: [Code] [Item search] [Qty] [Price].
 //    Code + Enter adds by exact item code (the item's own sku
 //    always wins over the position fallback — 19 KKR codes
-//    collide); name + Enter adds as before; after an add, Qty
-//    binds to the JUST-ADDED line and edits its quantity (the
-//    CashCarry flow). Price is a READ-ONLY readout of the
-//    just-added line's rate — it sets nothing (Candela has no
+//    collide); name + Enter adds as before; Qty + Price follow
+//    the SELECTED bill line (after an add the just-added line
+//    is selected — the CashCarry flow; clicking any line
+//    rebinds Qty to it). Price is a READ-ONLY readout of the
+//    selected line's rate — it sets nothing (Candela has no
 //    price field in the entry area at all). A rate changes ONLY
 //    in the bill grid's Rate cell, and only for items whose
 //    Allow Price Change flag is ON (patch-allow-price-change +
 //    db-init/902). Focus returns to Code after every add.
 //  - The "/" key cycles focus Code → Item search → Qty → Round
-//    off → Tendered → Code.
+//    off → Tendered → Code; Shift+"/" ("?") cycles backward.
 //  - Professional bordering: full-strength line variables on
 //    every field/panel (light-theme readable), BILL + PAYMENT
 //    as defined rail panels, edge-to-edge layout kept.
@@ -46,6 +47,7 @@ const posRepo = process.argv[2] || "pos-repo";
 const classicFile = join(posRepo, "apps", "app", "app", "till", "ClassicTillView.tsx");
 const desiFile = join(posRepo, "apps", "app", "app", "till", "DesiTill.tsx");
 const tillFile = join(posRepo, "apps", "app", "app", "till", "TillApp.tsx");
+const classicEntryLibFile = join(posRepo, "apps", "app", "lib", "till-classic-entry.ts");
 
 const read = (f) => readFileSync(f, "utf8").replace(/\r\n/g, "\n");
 
@@ -104,10 +106,12 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     `  const [highlight, setHighlight] = useState(0);
   // Desktop (owner, Nov 29 2026): Candela-style entry row — a
   // small Code field first (type the item code, Enter adds it),
-  // then the name search, then Qty + Price at the end. After an
-  // add, Qty binds to the JUST-ADDED line (the CashCarry flow):
-  // editing it edits that line's quantity. Price is a READ-ONLY
-  // readout of the just-added line's rate — it sets nothing
+  // then the name search, then Qty + Price at the end. Qty and
+  // Price follow the SELECTED bill line (owner, Nov 29 2026):
+  // after an add the just-added line is selected (the CashCarry
+  // flow), and clicking any other line rebinds Qty to it.
+  // Price is a READ-ONLY readout of the selected line's rate —
+  // it sets nothing
   // (Candela has no price-setting field in the entry area; a
   // rate changes only in the bill grid's Rate cell, and only
   // for items whose Allow Price Change flag is ON). Typing a
@@ -129,8 +133,38 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     lastAddedItemId === null
       ? undefined
       : [...cartLines].reverse().find((l) => l.item?.id === lastAddedItemId);
-  const entryBound =
-    justAddedLine !== undefined && codeQuery === "" && search === "";`,
+  // The entry row's binding (which line Qty edits and Price
+  // reads out) is derived after selectedLineKey below — it
+  // follows the SELECTED line (owner, Nov 29 2026), with the
+  // just-added line as the no-selection fallback.`,
+    1,
+  ],
+  // ---- Entry binding follows the SELECTED line.
+  [
+    classicFile,
+    `  const [selectedLineKey, setSelectedLineKey] = useState<string | null>(null);`,
+    `  const [selectedLineKey, setSelectedLineKey] = useState<string | null>(null);
+  // Desktop (owner, Nov 29 2026): the entry row's Qty + Price
+  // FOLLOW THE SELECTED LINE — "koi b item select karun neeche
+  // to uski upar bar mein price nahi change ho rahi, first item
+  // ki price tik gayi hai" (whichever item I select below, the
+  // price up top does not change). Selecting any grid line
+  // (click or arrows) shows THAT line's rate in Price and its
+  // quantity in Qty. After an add the just-added line is the
+  // selected one (the addSeq effect), so the CashCarry flow is
+  // unchanged; with no selection the just-added line answers.
+  // Typing a new code/name unbinds back to "next add" defaults,
+  // exactly as before. Price stays READ-ONLY (Candela rule).
+  const selectedLine = cartLines.find((l) => l.key === selectedLineKey);
+  const boundLine = selectedLine ?? justAddedLine;
+  const boundActive =
+    boundLine !== undefined && codeQuery === "" && search === "";
+  // Keep the bound Qty box showing the bound line's live
+  // quantity (selection changes and grid edits show here too).
+  useEffect(() => {
+    if (!boundActive || !boundLine) return;
+    setEntryQtyText(boundLine.byWeight ? "1" : String(boundLine.qty));
+  }, [boundActive, boundLine?.key, boundLine?.qty]);`,
     1,
   ],
   // ---- Code resolver (sku wins) + live code preview.
@@ -169,31 +203,24 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // The Code field's own dropdown matches (owner, Nov 29 2026:
   // "same jasy search name sy drop down ata h wasy e code sy
   // ay" — exactly like the name-search dropdown, from the
-  // code). The exact code (resolveCodeIndex — the item's own
-  // sku wins) leads; the other code matches follow in tier
-  // order (exact code → partial code), best 8. NAME matches
-  // never appear here — the Code field answers codes only,
-  // exactly as the Item field now answers names only.
+  // code). EXACT MATCH ONLY (owner, Nov 29 2026: "jo item
+  // code search kru bss wohi item ho sb na show hon" — typing
+  // "3" showed eight items #3/#13/#23/#30...; only the item
+  // that CARRIES the typed code may show: "3" → #3 alone,
+  // "33" → #33 alone). resolveCodeIndex answers it (the
+  // item's own sku wins; the position code is the fallback).
+  // No prefix/substring matches here, and NAME matches never
+  // appear — the Code field answers codes only, exactly as
+  // the Item field answers names only. Enter is unchanged:
+  // it adds this exact match; an unknown code gets the
+  // "No item with code …" error.
   const codeOptions = useMemo(() => {
     const q = codeQuery.trim();
     if (!q) return [] as { item: ItemRow; index: number }[];
-    const seen = new Set<string>();
-    const out: { item: ItemRow; index: number }[] = [];
     const exactIdx = resolveCodeIndex(allItems, q);
-    if (exactIdx !== -1) {
-      out.push({ item: allItems[exactIdx], index: exactIdx });
-      seen.add(allItems[exactIdx].id);
-    }
-    for (const tier of [0, 1] as const) {
-      allItems.forEach((item, index) => {
-        if (out.length >= 8 || seen.has(item.id)) return;
-        if (codeMatchTier(item, index, q) === tier) {
-          out.push({ item, index });
-          seen.add(item.id);
-        }
-      });
-    }
-    return out;
+    return exactIdx === -1
+      ? ([] as { item: ItemRow; index: number }[])
+      : [{ item: allItems[exactIdx], index: exactIdx }];
     // resolveCodeIndex is a stable pure helper over its args.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codeQuery, allItems]);
@@ -352,53 +379,47 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       if (codeQuery.trim()) clearEntry();
     }
   };
-  // Desktop (owner, Nov 29 2026): Qty commit for the just-added
-  // line — the same commit rules as the grid's QTY cell (0
-  // removes the line; partial-qty items take any positive
-  // number; everything else whole pieces). A weight line's qty
-  // is its grams — the entry Qty box shows 1 and stays out of
-  // the way (grams are set in the grid). Price has NO commit
-  // and no state: it is a read-only readout of the just-added
-  // line's rate (Candela rule — a rate changes only in the
-  // grid's Rate cell).
+  // Desktop (owner, Nov 29 2026): Qty commit for the bound
+  // (selected) line — the same commit rules as the grid's QTY
+  // cell (0 removes the line; partial-qty items take any
+  // positive number; everything else whole pieces). A weight
+  // line's qty is its grams — the entry Qty box shows 1 and
+  // stays out of the way (grams are set in the grid). Price
+  // has NO commit and no state: it is a read-only readout of
+  // the selected line's rate (Candela rule — a rate changes
+  // only in the grid's Rate cell).
   const commitEntryQty = () => {
-    if (!entryBound || !justAddedLine) return;
-    if (justAddedLine.byWeight) return;
+    if (!boundActive || !boundLine) return;
+    if (boundLine.byWeight) return;
     const n = Number(entryQtyText);
     if (!Number.isFinite(n)) return;
-    if (n <= 0) onSetQty(justAddedLine.key, 0);
-    else if (justAddedLine.item?.allow_partial_qty)
-      onSetQty(justAddedLine.key, n);
-    else onSetQty(justAddedLine.key, Math.max(1, Math.round(n)));
+    if (n <= 0) onSetQty(boundLine.key, 0);
+    else if (boundLine.item?.allow_partial_qty)
+      onSetQty(boundLine.key, n);
+    else onSetQty(boundLine.key, Math.max(1, Math.round(n)));
   };
   // Desktop (owner, Nov 29 2026): the Qty field's stepper
-  // arrows — bound: step the just-added line's quantity by 1
+  // arrows — bound: step the selected line's quantity by 1
   // (the same onSetQty rules as the grid cell: 0 removes the
   // line); unbound: step the next add's quantity (min 1). A
   // weight line's grams are set in the grid, never here.
   const stepEntryQty = (dir: 1 | -1) => {
     setEntryError(null);
-    if (entryBound && justAddedLine) {
-      if (justAddedLine.byWeight) return;
-      const next = Math.round((justAddedLine.qty + dir) * 1000) / 1000;
-      onSetQty(justAddedLine.key, Math.max(0, next));
+    if (boundActive && boundLine) {
+      if (boundLine.byWeight) return;
+      const next = Math.round((boundLine.qty + dir) * 1000) / 1000;
+      onSetQty(boundLine.key, Math.max(0, next));
       return;
     }
     setEntryQty((q) => Math.max(1, q + dir));
   };
-  // Keep the bound Qty box showing the line's live quantity
-  // (an edit in the grid shows here too).
-  useEffect(() => {
-    if (!entryBound || !justAddedLine) return;
-    setEntryQtyText(justAddedLine.byWeight ? "1" : String(justAddedLine.qty));
-  }, [entryBound, justAddedLine?.key, justAddedLine?.qty]);
   const onQtyKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      // Bound to the just-added line: Enter commits the qty
+      // Bound to the selected line: Enter commits the qty
       // edit and returns to the Code field. Unbound: the old
       // behaviour — Enter adds the highlighted match.
-      if (entryBound) {
+      if (boundActive) {
         commitEntryQty();
         codeRef.current?.focus();
       } else {
@@ -582,9 +603,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
                 style={{ marginTop: 0 }}
                 type="text"
                 inputMode="decimal"
-                value={entryBound ? entryQtyText : String(entryQty)}
+                value={boundActive ? entryQtyText : String(entryQty)}
                 onChange={(e) => {
-                  if (entryBound) setEntryQtyText(e.target.value);
+                  if (boundActive) setEntryQtyText(e.target.value);
                   else
                     setEntryQty(
                       Math.max(1, Math.floor(Number(e.target.value) || 1)),
@@ -592,11 +613,11 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
                 }}
                 onBlur={() => commitEntryQty()}
                 onKeyDown={onQtyKeyDown}
-                disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                disabled={boundActive && (boundLine?.byWeight ?? false)}
                 aria-label="Quantity — Enter adds the item, or edits the last line"
               />
               {/* Desktop (owner, Nov 29 2026): visible stepper
-                  arrows — bound they step the just-added line,
+                  arrows — bound they step the selected line,
                   unbound the next add's quantity. MouseDown +
                   preventDefault keeps focus in the field (no
                   blur-commit race); tabIndex -1 keeps the Tab
@@ -605,7 +626,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
                 <button
                   type="button"
                   tabIndex={-1}
-                  disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                  disabled={boundActive && (boundLine?.byWeight ?? false)}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     stepEntryQty(1);
@@ -629,7 +650,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
                 <button
                   type="button"
                   tabIndex={-1}
-                  disabled={entryBound && (justAddedLine?.byWeight ?? false)}
+                  disabled={boundActive && (boundLine?.byWeight ?? false)}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     stepEntryQty(-1);
@@ -661,14 +682,14 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
               type="text"
               inputMode="decimal"
               value={
-                entryBound && justAddedLine
-                  ? paisaToRupeesInput(justAddedLine.unitPricePaisa)
+                boundActive && boundLine
+                  ? paisaToRupeesInput(boundLine.unitPricePaisa)
                   : ""
               }
               placeholder="Price"
               readOnly
               disabled
-              aria-label="Price — the last added line's rate (change it in the bill grid)"
+              aria-label="Price — the selected line's rate (change it in the bill grid)"
             />
           </div>
         </form>
@@ -676,7 +697,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
             <qty>" confirmation — a FIXED-height line, so it
             never shifts the layout when it appears or clears. */}
         <div
-          className="desktop-added-note mt-1 h-5 text-xs font-semibold text-(--desi-good-text)"
+          className="desktop-added-note mt-0.5 h-4 text-xs font-semibold text-(--desi-good-text)"
           aria-live="polite"
         >
           {addedNote ?? ""}
@@ -740,13 +761,16 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `<section className="relative shrink-0 rounded-2xl border border-line bg-panel px-4 py-0 shadow-md">`,
-    `<section className="relative shrink-0 border-b border-line px-4 py-2.5">`,
+    // py-1, not py-2.5 (owner, Nov 29 2026): the captions are
+    // gone, so the section's top/bottom padding is dead space
+    // around the fields — the row sits tight, hairline only.
+    `<section className="relative shrink-0 border-b border-line px-4 py-1">`,
     1,
   ],
   [
     classicFile,
     `className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto rounded-2xl border border-line bg-panel py-0 pl-20 pr-3 shadow-md"`,
-    `className="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-line3 bg-panel py-1.5 pl-20 pr-3"`,
+    `className="flex shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-t border-line3 bg-panel py-1.5 pl-20 pr-3"`,
     1,
   ],
   // Bill grid: defined panel — full-strength border + panel
@@ -876,7 +900,10 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     codeEmpty: true,
     searchEmpty: true,
     mappedKeys: [] as string[],
-    cycleFocus: () => {},
+    cycleFocus: (_dir: 1 | -1) => {},
+    recentSel: null as number | null,
+    recentMove: (_dir: 1 | -1) => {},
+    recentOpen: () => {},
     run: (_id: string) => {},
   });
   useEffect(() => {
@@ -888,12 +915,14 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       searchEmpty: search === "",
       mappedKeys: Object.values(shortcuts),
       // Desktop (owner, Nov 29 2026): "/" cycles focus Code →
-      // Item search → Qty → Round off → Tendered → Code. Round
-      // off is the rail's manual box when it is enabled, else
-      // its toggle. Fields that are not on screen (Tendered
-      // hides for non-cash tenders) are skipped; when focus is
-      // in none of them, the first press lands on Code.
-      cycleFocus: () => {
+      // Item search → Qty → Round off → Tendered → Code, and
+      // Shift+"/" ("?") cycles BACKWARD through the same stops
+      // ("shift slash sy wapis b ja sky"). Round off is the
+      // rail's manual box when it is enabled, else its toggle.
+      // Fields that are not on screen (Tendered hides for
+      // non-cash tenders) are skipped; when focus is in none
+      // of them, "/" lands on Code and "?" on the last stop.
+      cycleFocus: (dir: 1 | -1) => {
         const roundEl = document.getElementById(
           "classic-round-to",
         ) as HTMLInputElement | null;
@@ -916,9 +945,50 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         if (targets.length === 0) return;
         const curId = (document.activeElement as HTMLElement | null)?.id;
         const idx = targets.findIndex((el) => el.id === curId);
-        const next = idx === -1 ? targets[0] : targets[(idx + 1) % targets.length];
+        const next =
+          idx === -1
+            ? dir === 1
+              ? targets[0]
+              : targets[targets.length - 1]
+            : targets[(idx + dir + targets.length) % targets.length];
         next.focus();
         if (next instanceof HTMLInputElement) next.select();
+      },
+      // Desktop (owner, Nov 29 2026): Numpad 4 / 6 walk the
+      // Recent strip chips ("num lock waly 4 or 6 sy recent
+      // tab waly order ko select kr sky"), Enter opens the
+      // selected one exactly like a click (the chip's own
+      // element is clicked, so every behaviour — resume,
+      // detail, disabled-while-busy, on-bill no-op — is the
+      // click behaviour, nothing new invented). Movement
+      // STOPS at both ends (no wrap). The selected chip
+      // carries a prominent accent ring in the strip JSX.
+      recentSel: recentSelIdx,
+      recentMove: (dir: 1 | -1) => {
+        const chips = document.querySelectorAll("[data-strip-chip]");
+        if (chips.length === 0) return;
+        const cur =
+          recentSelIdx === null || recentSelIdx >= chips.length
+            ? dir === 1
+              ? -1
+              : chips.length
+            : recentSelIdx;
+        const next = Math.min(
+          chips.length - 1,
+          Math.max(0, cur + dir),
+        );
+        setRecentSelIdx(next);
+        chips[next]?.scrollIntoView({
+          block: "nearest",
+          inline: "nearest",
+        });
+      },
+      recentOpen: () => {
+        if (recentSelIdx === null) return;
+        const el = document.querySelector(
+          \`[data-strip-chip="\${recentSelIdx}"]\`,
+        ) as HTMLElement | null;
+        el?.click();
       },
       run: (id: string) => {
         switch (id) {
@@ -1119,13 +1189,33 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
           (target.id === "classic-entry-name" && st.searchEmpty) ||
           target.id === "classic-entry-qty");
       // "/" cycles focus (Code → Search → Qty → Round off →
-      // Tendered) from anywhere on the counter — but never
-      // while the search dropdown owns the keys, and it never
-      // types "/".
-      if (!e.altKey && e.key === "/") {
+      // Tendered) from anywhere on the counter, Shift+"/"
+      // ("?") cycles BACKWARD through the same stops (owner,
+      // Nov 29 2026) — but never while the search dropdown
+      // owns the keys, and neither ever types its character.
+      if (!e.altKey && (e.key === "/" || e.key === "?")) {
         if (st.dropdownOpen) return;
         e.preventDefault();
-        st.cycleFocus();
+        st.cycleFocus(e.key === "?" ? -1 : 1);
+        return;
+      }
+      // Numpad 4 / 6 + Enter on the Recent strip — only when
+      // NOT typing (numpad digits must still type numbers in
+      // Code / Qty / Tendered), never with Alt (Alt+4/5 are
+      // tenders; Alt+6 is unmapped but stays native), and the
+      // overlay / scroll-lock guards above already ran.
+      if (
+        !e.altKey &&
+        !typing &&
+        (e.code === "Numpad4" || e.code === "Numpad6")
+      ) {
+        e.preventDefault();
+        st.recentMove(e.code === "Numpad4" ? -1 : 1);
+        return;
+      }
+      if (!e.altKey && !typing && e.key === "Enter" && st.recentSel !== null) {
+        e.preventDefault();
+        st.recentOpen();
         return;
       }
       let id: string | null = null;
@@ -1169,6 +1259,44 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     return () =>
       window.removeEventListener("classic-pct-toggle", onPctToggle);
   }, []);`,
+    1,
+  ],
+  // ---- Bottom bar de-crowd (owner, Nov 29 2026: "bottom bar
+  // pr shortcut key lgany sy bar lg gai h... fzzol button agr
+  // koi h to hta do"): KOT Send and Pay leave the bar — both
+  // are duplicated on the same screen (the grid footer's KOT
+  // button and the rail's big Pay button), and their keys
+  // (F9 / F6, till-wide) keep working without the buttons.
+  // These removals run BEFORE the key-label tuples below, so
+  // those tuples' KOT/Pay hints simply no-op.
+  [
+    classicFile,
+    `          <button
+            type="button"
+            className={barBtn + " desktop-fkey-hot"}
+            disabled={kotDisabled || cartLines.length === 0}
+            onClick={onKot}
+            title={\`Send to kitchen (\${shortcuts.kot})\`}
+          >
+            KOT Send
+          </button>
+`,
+    ``,
+    1,
+  ],
+  [
+    classicFile,
+    `          <button
+            type="button"
+            className={barBtn + " desktop-fkey-hot"}
+            disabled={payPopupDisabled || selfMode}
+            onClick={() => openClassicPayPopup()}
+            title="Pay — opens the pay popup"
+          >
+            Pay
+          </button>
+`,
+    ``,
     1,
   ],
   // ---- Key labels on the function bar + footer + rail buttons.
@@ -1600,7 +1728,8 @@ function ShortcutsList({ shortcuts }: { shortcuts: TillShortcuts }) {
   const classicKeys: [string, string][] = [
     ["F1", "Shortcuts — this list"],
     ["F2", "New Order"],
-    ["Slash", "Move: Code → Search → Qty → Round off → Tendered"],
+    ["Slash / Shift+Slash", "Move: Code → Search → Qty → Round off → Tendered (Shift = back)"],
+    ["Numpad 4 / 6 + Enter", "Recent orders — move across the chips, Enter opens the selected one"],
     ["Alt + T", "Table"],
     ["Alt + W", "Waiter Orders"],
     ["Alt + R", "Retrieve — held and saved bills"],
@@ -1682,7 +1811,7 @@ function CashierMenu({`,
   [
     classicFile,
     `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line bg-panel px-3 py-1.5 \${GRID_COLS}\`}`,
-    `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line3 bg-inset px-3 py-1.5 \${GRID_COLS}\`}`,
+    `className={\`grid sticky top-0 z-10 items-center gap-2 border-b border-line3 bg-inset px-3 py-1 \${GRID_COLS}\`}`,
     1,
   ],
   [
@@ -1694,14 +1823,14 @@ function CashierMenu({`,
   [
     classicFile,
     `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-2xl border border-line bg-panel p-1.5 shadow-md">`,
-    `      <div className="min-h-0 overflow-y-auto space-y-0.5 rounded-[5px] border border-line3 bg-panel px-3 py-2.5 shadow-md">`,
+    `      <div className="min-h-0 overflow-y-auto space-y-1 rounded-[5px] border border-line3 bg-panel px-4 py-3 shadow-md">`,
     1,
   ],
   [
     classicFile,
     `        <div className="border-t border-line pt-1.5">
           <div className="desktop-net-total">`,
-    `        <div className="border-t border-line3 pt-1.5">
+    `        <div className="border-t border-line3 pt-2">
           <div className="desktop-net-total">`,
     1,
   ],
@@ -1709,8 +1838,8 @@ function CashierMenu({`,
     classicFile,
     `          <div className="border-t border-line pt-1.5">
             <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
-    `          <div className="mt-1.5 rounded-[5px] border border-line3 bg-inset/40 px-3 py-2.5">
-            <p className="px-1 pb-1 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
+    `          <div className="mt-1.5 rounded-[5px] border border-line3 bg-inset/40 px-3.5 py-3">
+            <p className="px-0 pb-1.5 text-[11px] font-bold uppercase tracking-wide text-faint">Payment</p>`,
     1,
   ],
   [
@@ -1729,7 +1858,7 @@ function CashierMenu({`,
   [
     classicFile,
     `className="tnum h-10 w-[88px] rounded-lg border border-line bg-raised px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"`,
-    `className="tnum h-10 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"`,
+    `className="tnum desktop-cell-input h-7 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-sm font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"`,
     2,
   ],
   // ---- Grid Rate cell: inline rate edit, gated by the item's
@@ -1834,7 +1963,7 @@ function CashierMenu({`,
       </span>`,
     `      <span className="flex justify-end">
         <input
-          className="tnum h-10 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-base font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"
+          className="tnum desktop-cell-input h-7 w-[88px] rounded-lg border border-line3 bg-panel px-2 text-right text-sm font-semibold text-ink outline-none focus:border-(--desi-accent) focus:ring-2 focus:ring-(--desi-accent-ring)"
           type="text"
           inputMode="decimal"
           value={priceText ?? paisaToRupeesInput(line.unitPricePaisa)}
@@ -2012,7 +2141,7 @@ function CashierMenu({`,
     `      <span className="tnum pt-0.5 text-center text-sm text-muted">
         {index + 1}
       </span>
-      <span className="tnum pt-0.5 text-sm text-muted">{codeLabel}</span>`,
+      <span className="tnum text-sm text-muted">{codeLabel}</span>`,
     1,
   ],
   // codeLabelOf + the grid count total (quantities as shown).
@@ -2091,6 +2220,255 @@ function CashierMenu({`,
   useEffect(() => {
     if (paidCardActive) codeRef.current?.focus();
   }, [paidCardActive]);`,
+    1,
+  ],
+  // ---- Compact grid rows (owner, Nov 29 2026: "atleast 12,15
+  // tk to nzr any chahye ya atleast 10 to show ho ak screen
+  // pr"): rows ~29px — no vertical padding, category/variant/
+  // addons ride on the SAME line as the name (smaller, muted,
+  // after it; names still never truncate), cell inputs and
+  // buttons drop to h-7. Density from layout, not tiny text.
+  [
+    classicFile,
+    `cursor-pointer items-start gap-2 px-3 py-1.5`,
+    `cursor-pointer items-center gap-2 px-3 py-0`,
+    1,
+  ],
+  [
+    classicFile,
+    `      <div className="min-w-0">
+        <p className="break-words text-sm font-semibold leading-snug text-ink">
+          {portionDisplayName(line.name, portion)}
+        </p>
+        {(line.addonLines.length > 0 ||
+          (line.variantName !== null && portion === null) ||
+          (line.categoryName !== null && line.categoryName !== "")) && (
+          <p className="mt-0.5 break-words text-xs text-muted">
+            {[
+              line.variantName !== null && portion === null
+                ? line.variantName
+                : null,
+              ...line.addonLines,
+              line.categoryName,
+            ]
+              .filter((s): s is string => s !== null && s !== "")
+              .join(" · ")}
+          </p>
+        )}
+      </div>`,
+    `      <div className="min-w-0">
+        <p className="break-words text-sm font-semibold leading-snug text-ink">
+          {portionDisplayName(line.name, portion)}
+          {(line.addonLines.length > 0 ||
+            (line.variantName !== null && portion === null) ||
+            (line.categoryName !== null && line.categoryName !== "")) && (
+            <span className="text-xs font-normal text-muted">
+              {" · "}
+              {[
+                line.variantName !== null && portion === null
+                  ? line.variantName
+                  : null,
+                ...line.addonLines,
+                line.categoryName,
+              ]
+                .filter((s): s is string => s !== null && s !== "")
+                .join(" · ")}
+            </span>
+          )}
+        </p>
+      </div>`,
+    1,
+  ],
+  [
+    classicFile,
+    `tnum flex h-8 w-[76px]`,
+    `tnum flex h-7 w-[76px]`,
+    1,
+  ],
+  [
+    classicFile,
+    `flex h-8 w-7 items-center`,
+    `flex h-7 w-7 items-center`,
+    1,
+  ],
+  [
+    classicFile,
+    `tnum pt-0.5 text-center`,
+    `tnum text-center`,
+    1,
+  ],
+  [
+    classicFile,
+    `tnum pt-0.5 text-right text-sm font-bold text-ink`,
+    `tnum text-right text-sm font-bold text-ink`,
+    1,
+  ],
+  [
+    classicFile,
+    `flex flex-wrap justify-end gap-1 pt-0.5`,
+    `flex flex-wrap justify-end gap-1`,
+    2,
+  ],
+  // ---- Capital G for grams (owner, Nov 29 2026: "g ka
+  // capitalize kro G hona chahye gram wala") — Classic grid
+  // surfaces only; lib/by-weight.ts (which also feeds slip
+  // line names) is untouched, slips keep their format.
+  [
+    classicFile,
+    `            title="Sell this line by weight instead — converts to 1000g, then set grams here"
+          >
+            g
+          </button>`,
+    `            title="Sell this line by weight instead — converts to 1000G, then set grams here"
+          >
+            G
+          </button>`,
+    1,
+  ],
+  [
+    classicFile,
+    `          >
+            {formatWeightGrams(grams ?? 0)}
+          </button>`,
+    `          >
+            {formatWeightGrams(grams ?? 0).replace(/(\\d)g$/, "$1G")}
+          </button>`,
+    1,
+  ],
+  [
+    classicFile,
+    `\${formatWeightGrams(grams ?? 0)}`,
+    `\${formatWeightGrams(grams ?? 0).replace(/(\\d)g$/, "$1G")}`,
+    1,
+  ],
+  [
+    classicFile,
+    `<span className="text-xs font-semibold text-muted">g</span>`,
+    `<span className="text-xs font-semibold text-muted">G</span>`,
+    1,
+  ],
+  [
+    classicFile,
+    `            >
+              {formatWeightGrams(g)}
+            </button>`,
+    `            >
+              {formatWeightGrams(g).replace(/(\\d)g$/, "$1G")}
+            </button>`,
+    1,
+  ],
+  [
+    classicFile,
+    `\${formatWeightGrams(g)}`,
+    `\${formatWeightGrams(g).replace(/(\\d)g$/, "$1G")}`,
+    1,
+  ],
+  [
+    classicFile,
+    `{formatWeightGrams(previewGrams)}`,
+    `{formatWeightGrams(previewGrams).replace(/(\\d)g$/, "$1G")}`,
+    1,
+  ],
+  [
+    classicEntryLibFile,
+    `return \`Maximum \${WEIGHT_MAX_GRAMS}g — type \${WEIGHT_MAX_GRAMS}g or less.\`;`,
+    `return \`Maximum \${WEIGHT_MAX_GRAMS}G — type \${WEIGHT_MAX_GRAMS}G or less.\`;`,
+    1,
+  ],
+  [
+    classicEntryLibFile,
+    `return \`Minimum \${WEIGHT_MIN_GRAMS}g — type \${WEIGHT_MIN_GRAMS}g or more.\`;`,
+    `return \`Minimum \${WEIGHT_MIN_GRAMS}G — type \${WEIGHT_MIN_GRAMS}G or more.\`;`,
+    1,
+  ],
+  // ---- Customer strip hugs its content (owner, Nov 29 2026:
+  // "add credit person k agy wo extra space b htao or jb
+  // customer name wali field name k hisb sy adjust ho bht
+  // lmbi b ni"): the compact strip no longer grows into a
+  // long empty stretch — it sizes to the customer (180–420px,
+  // the name span is shrink-0 so a long name still gets its
+  // room, never truncated), and the delivery/dine fields
+  // follow immediately. Compact (Classic) classes only; the
+  // full Cards card keeps its layout.
+  [
+    tillFile,
+    `compact ? "relative min-w-[180px] flex-[0.75]" : "relative mt-3"`,
+    `compact ? "relative min-w-[180px] max-w-[420px] shrink-0" : "relative mt-3"`,
+    1,
+  ],
+  [
+    tillFile,
+    `compact ? "min-w-0 flex-1" : undefined`,
+    `compact ? "min-w-0 shrink-0" : undefined`,
+    2,
+  ],
+  [
+    tillFile,
+    `compact ? "min-w-0 flex-1 rounded-xl border border-line bg-inset px-3 py-1 text-xs`,
+    `compact ? "w-56 shrink-0 rounded-xl border border-line bg-inset px-3 py-1 text-xs`,
+    1,
+  ],
+  // ---- Numpad 4 / 6 Recent-strip selection (owner, Nov 29
+  // 2026): state + chip markers + a prominent accent ring on
+  // the selected chip (OPEN chips keep their own colour, the
+  // ring rides on top; PAID chips also take the soft accent
+  // fill). The key handler above moves/opens via these.
+  [
+    classicFile,
+    `const [selectedLineKey, setSelectedLineKey] = useState<string | null>(null);`,
+    `const [selectedLineKey, setSelectedLineKey] = useState<string | null>(null);
+  // Desktop (owner, Nov 29 2026): Numpad 4 / 6 walk the Recent
+  // strip chips; Enter opens the selected one like a click.
+  const [recentSelIdx, setRecentSelIdx] = useState<number | null>(null);`,
+    1,
+  ],
+  [
+    classicFile,
+    `stripChips.map((chip) =>`,
+    `stripChips.map((chip, chipIdx) =>`,
+    1,
+  ],
+  [
+    classicFile,
+    `                  aria-current="true"
+                  title="On the bill now"
+                  className="tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)"`,
+    `                  aria-current="true"
+                  data-strip-chip={chipIdx}
+                  title="On the bill now"
+                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""}\`}`,
+    1,
+  ],
+  [
+    classicFile,
+    `                  key={chip.order.id}
+                  type="button"
+                  disabled={busy}`,
+    `                  key={chip.order.id}
+                  data-strip-chip={chipIdx}
+                  type="button"
+                  disabled={busy}`,
+    1,
+  ],
+  [
+    classicFile,
+    `                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40 \${`,
+    `                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""} \${`,
+    1,
+  ],
+  [
+    classicFile,
+    `                key={chip.row.id}
+                type="button"`,
+    `                key={chip.row.id}
+                data-strip-chip={chipIdx}
+                type="button"`,
+    1,
+  ],
+  [
+    classicFile,
+    `                className="tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
+    `                className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised\${chipIdx === recentSelIdx ? " bg-(--desi-accent-soft) ring-2 ring-(--desi-accent)" : ""}\`}`,
     1,
   ],
 ];

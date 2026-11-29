@@ -2,11 +2,12 @@
 // nikalni hai" + "classic or card view rkho list view hta do"):
 //  - Bill lines: zebra shading + stronger selected-line highlight.
 //    Strengthened Nov 29 (owner: rows looked flat/white, current
-//    line must have its own colour): zebra = --desi-accent-soft
-//    token (accent at 10% alpha; was bg-inset/30, invisible on
-//    the white light panel); selected = accent tint at 26% +
-//    4px accent bar, clearly distinct from the zebra rows in
-//    both themes.
+//    line must have its own colour), then toned DOWN the same
+//    day (owner: "over sy lgny lg gy hn" — overdone): zebra =
+//    accent tint at 5% (barely-there, still readable on the
+//    white light panel — the old bg-inset/30 was invisible);
+//    selected = accent tint at 16% + slim 3px accent bar,
+//    clearly distinct from the zebra rows in both themes.
 //  - Header numbers (Order #, Opening float, Expected cash) bigger.
 //  - Totals rail split into "Bill" and "Payment" sections.
 //  - F9 (KOT) + F6 (Pay) buttons accent-highlighted.
@@ -35,14 +36,14 @@ const CSS_MARKER = "/* desktop: design round 2 (owner, Nov 28) */";
 const CSS = `
 ${CSS_MARKER}
 .desktop-row-alt {
-  background-color: var(--desi-accent-soft);
+  background-color: color-mix(in srgb, var(--desi-accent) 5%, transparent);
 }
 .desktop-row-alt:hover {
   background-color: var(--color-raised);
 }
 .desktop-row-selected {
-  background-color: color-mix(in srgb, var(--desi-accent) 26%, transparent);
-  box-shadow: inset 4px 0 0 var(--desi-accent);
+  background-color: color-mix(in srgb, var(--desi-accent) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--desi-accent);
 }
 .desktop-fkey-hot {
   background: var(--desi-accent) !important;
@@ -102,7 +103,7 @@ const EDITS = [
     classicFile,
     `<div className="min-h-0 overflow-y-auto space-y-0.5 rounded-2xl border border-line bg-panel p-1.5 shadow-md">`,
     `<div className="min-h-0 overflow-y-auto space-y-0.5 rounded-2xl border border-line bg-panel p-1.5 shadow-md">
-        <p className="px-1 pt-0.5 text-[11px] font-bold uppercase tracking-wide text-faint">Bill</p>`,
+        <p className="px-0 pt-0.5 text-[11px] font-bold uppercase tracking-wide text-faint">Bill</p>`,
     1,
   ],
   // Rail "Payment" section label inside the Tendered block.

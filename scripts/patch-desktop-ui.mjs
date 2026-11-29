@@ -43,10 +43,16 @@ button[aria-label="Refresh and sync"] {
 .desktop-classic-root select {
   min-height: 2.25rem;
 }
+/* Bill-grid cell inputs (QTY / Rate / grams) stay compact so
+   12+ rows fit one screen (owner, Nov 29 2026) — the blanket
+   36px floor above is for the entry/rail fields. */
+.desktop-classic-root input.desktop-cell-input {
+  min-height: 1.75rem;
+}
 .desktop-net-total {
   border: 1.5px solid var(--color-line3);
   border-radius: 5px;
-  padding: 0.5rem 0.75rem;
+  padding: 0.625rem 1rem;
   margin-top: 0.25rem;
 }
 .desktop-net-total * {

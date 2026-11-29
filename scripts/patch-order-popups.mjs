@@ -12,12 +12,13 @@
 //    (Recent Orders' own type + Paid/Unpaid), Up/Down selection
 //    (the selection F6/F12 act on; F6 pay kept from Classic's
 //    panel), a "Save current bill" button (Classic's, kept),
-//    scroll-into-view, and a much wider card (max-w-6xl — the
-//    owner's cashier screen is small, so the popup goes wide
-//    while button fonts stay compact).
+//    scroll-into-view, and a wider card (max-w-4xl — the
+//    owner first asked for much wider, then corrected it:
+//    "popup ki width apny bht zyada kr di h"; button fonts
+//    stay compact for the small cashier screen).
 //  - Recent Orders (View all — already ONE dialog for both
 //    views): Up/Down move the focused row, Enter opens it, and
-//    the card goes max-w-6xl.
+//    the card goes max-w-4xl (same width as Saved — unified).
 //  - Refund (item 19): PAID cards in the Recent Orders popup get
 //    a Refund button wired to TillApp's EXISTING shared VoidModal
 //    (mandatory reason + own PIN + audit + CANCEL slip — the
@@ -387,7 +388,7 @@ const EDITS = [
     `          <div className="flex max-h-[88vh] w-full max-w-lg flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
     `          <div
             ref={savedOrdersPanelRef}
-            className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-6xl flex-col rounded-2xl bg-panel p-5 shadow-2xl"
+            className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl bg-panel p-5 shadow-2xl"
           >`,
     1,
   ],
@@ -414,27 +415,30 @@ const EDITS = [
     `              {/* Desktop (owner, Nov 29 2026): the unified popup —
                   one Saved Orders dialog for Classic + Cards. Save
                   current bill parks the bill on the panel
-                  (Classic's held-panel button, kept); the category
-                  chips are Recent Orders' own. */}
-              {cartLines.length > 0 && (
-                <button
-                  type="button"
-                  className="w-full rounded-lg bg-(--desi-accent) px-3 py-2 text-sm font-bold text-(--desi-on-accent) transition hover:bg-(--desi-accent-hover) disabled:opacity-50"
-                  disabled={busy}
-                  onClick={() => {
-                    setSavedOrdersOpen(false);
-                    onSaveOrder();
-                  }}
-                >
-                  Save current bill
-                </button>
-              )}
+                  (Classic's held-panel button, kept) — a compact
+                  button at the end of the chips row, never a
+                  full-width bar (owner: "save current bill ka
+                  kitna bra button agya h"); the category chips
+                  are Recent Orders' own. */}
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <RecentTypeTabs active={savedTab} onChange={setSavedTab} />
                 <RecentStatusChips
                   active={savedStatus}
                   onChange={setSavedStatus}
                 />
+                {cartLines.length > 0 && (
+                  <button
+                    type="button"
+                    className="ml-auto rounded-lg bg-(--desi-accent) px-3 py-1.5 text-xs font-bold text-(--desi-on-accent) transition hover:bg-(--desi-accent-hover) disabled:opacity-50"
+                    disabled={busy}
+                    onClick={() => {
+                      setSavedOrdersOpen(false);
+                      onSaveOrder();
+                    }}
+                  >
+                    Save current bill
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -472,7 +476,7 @@ const EDITS = [
   [
     desiFile,
     `            className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl bg-panel p-5 shadow-2xl"`,
-    `            className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-6xl flex-col rounded-2xl bg-panel p-5 shadow-2xl"`,
+    `            className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl bg-panel p-5 shadow-2xl"`,
     1,
   ],
   // ---- DesiTill: Refund on PAID popup cards (item 19).
