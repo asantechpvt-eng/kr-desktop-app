@@ -1,5 +1,494 @@
-build-status: success
-ref: refs/tags/v2.35.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46268738795
-at: 2026-11-29 13:57:27 +00:00
-steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=success sign=success publish_update=success
+build-status: failure
+ref: refs/tags/v2.36.0
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46274658687
+at: 2026-11-29 15:00:00 +00:00
+steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=failure sign=skipped publish_update=skipped
+
+----- pos-build.log (error lines) -----
+225:  265 |   if (!st.size) throw new Error("backup file came out empty");
+
+----- patch-realtime.log (last 120 lines) -----
+realtimeUrl patched for desktop LAN tablets.
+
+----- patch-version.log (last 120 lines) -----
+DesktopVersionUpdate patched into AppShell sidebar footer.
+
+----- patch-license.log (last 120 lines) -----
+DesktopLicenseGate patched into AppShell.
+DesktopLicenseCard wired into Settings page.
+DesktopLicenseCard.tsx written.
+License patches done.
+
+----- patch-qr.log (last 120 lines) -----
+DesktopQrCard wired into Settings page.
+DesktopQrCard.tsx written.
+QR pairing patch done.
+
+----- patch-sync.log (last 120 lines) -----
+DesktopSyncFooter patched into AppShell.
+DesktopSyncCard wired into Settings page.
+DesktopSyncCard.tsx written.
+Sync patches done.
+
+----- patch-radius.log (last 120 lines) -----
+Border-radius 5px rule appended to globals.css.
+
+----- patch-ui.log (last 120 lines) -----
+Desktop UI patch applied (Classic fields, Net Total, Log out, header Refresh, wrapper).
+
+----- patch-resize.log (last 120 lines) -----
+Classic rail drag-resize patched into ClassicTillView.
+
+----- patch-popup.log (last 120 lines) -----
+Tablet no-signal popup patched into TillApp.
+
+----- patch-demand.log (last 120 lines) -----
+MySectionApp: demand queue removed (connected-only).
+DemandsApp: demand queue removed (connected-only).
+Demand no-queue patch done.
+
+----- patch-demand-auto.log (last 120 lines) -----
+MySectionApp: demand auto-deliver patched.
+DemandsApp: demand auto-deliver patched.
+demands route: demand auto-deliver patched.
+section-inventory-server: demand auto-deliver patched.
+Demand auto-deliver patch done.
+
+----- patch-reset.log (last 120 lines) -----
+Data reset + backup + month closing cards wired into Settings page.
+Data reset API route written.
+Month closing API route written.
+Backup API route written.
+DesktopDataResetCard.tsx written.
+DesktopMonthClosingCard.tsx written.
+DesktopBackupCard.tsx written.
+Data reset + month closing + backup patches done.
+
+----- patch-design2.log (last 120 lines) -----
+Design round 2 applied (zebra, header numbers, Bill/Payment, F6/F9, List removed).
+
+----- patch-date.log (last 120 lines) -----
+packages/db: DATE columns now return YYYY-MM-DD strings.
+Date parser patch done.
+
+----- patch-cancel.log (last 120 lines) -----
+item-cancellations.ts: cancellations land approved (no owner gate).
+TillApp.tsx: cancellation reason required at the till; removal waits for the reason (Keep/×/Esc backs out).
+ItemCancellationReasonDialog.tsx: desktop wording + Keep only with onCancel + ×/Esc escape.
+Cancel no-approval patch done.
+
+----- patch-entry.log (last 120 lines) -----
+Classic entry + shortcuts applied (Code/Qty/Price entry row, F1/F2/Alt keys, Shortcuts panel, de-congested top).
+
+----- patch-price.log (last 120 lines) -----
+Allow Price Change applied (item API + edit screen toggle; column from db-init/902; edited rate persists per-bill via unitPricePaisa, flag-gated server-side).
+
+----- pos-build.log (last 120 lines) -----
+├ ƒ /api/users/riders
+├ ƒ /api/users/staff
+├ ƒ /api/waiter/orders
+├ ƒ /api/waiter/orders/[id]/bill-request
+├ ƒ /api/waiter/orders/[id]/cancel-lines
+├ ƒ /api/waiter/orders/[id]/move-table
+├ ƒ /api/waiter/orders/[id]/rounds
+├ ƒ /api/waiter/orders/check-landed
+├ ƒ /api/waiter/orders/sync
+├ ƒ /api/waiter/tables
+├ ƒ /api/warehouse/counts
+├ ƒ /api/warehouse/counts/[id]
+├ ƒ /api/warehouse/counts/[id]/close
+├ ƒ /api/warehouse/non-food-items
+├ ƒ /api/warehouse/overview
+├ ƒ /api/warehouse/purchases
+├ ƒ /api/warehouse/references
+├ ƒ /api/warehouse/report
+├ ƒ /api/warehouse/stock
+├ ƒ /api/warehouse/suppliers
+├ ƒ /api/warehouse/wastage
+├ ƒ /assistant
+├ ƒ /attendance
+├ ƒ /cashier-expenses
+├ ƒ /credit-orders
+├ ƒ /customers
+├ ƒ /delivery
+├ ƒ /demands
+├ ƒ /expenses
+├ ƒ /feedback
+├ ƒ /feedback/[slug]
+├ ƒ /iclock/cdata
+├ ƒ /iclock/getrequest
+├ ƒ /inventory
+├ ƒ /kds
+├ ƒ /local-hub
+├ ƒ /login
+├ ƒ /loyalty
+├ ƒ /menu
+├ ƒ /menu/addons
+├ ƒ /menu/categories
+├ ƒ /menu/deals
+├ ƒ /menu/discounts
+├ ƒ /menu/import
+├ ƒ /menu/items
+├ ƒ /my-attendance
+├ ƒ /my-expenses
+├ ƒ /my-requests
+├ ƒ /my-salary
+├ ƒ /my-section
+├ ƒ /orders
+├ ƒ /owner-dashboard
+├ ƒ /payroll
+├ ƒ /pin
+├ ƒ /platform
+├ ƒ /platform/[id]
+├ ƒ /platform/login
+├ ƒ /platform/onboard
+├ ƒ /platform/provision
+├ ƒ /platform/tenants
+├ ƒ /platform/tenants/[id]
+├ ƒ /pools
+├ ƒ /pools/[id]
+├ ƒ /printers
+├ ƒ /promotions
+├ ƒ /reports
+├ ƒ /reservations
+├ ƒ /retail/counter
+├ ƒ /retail/counter/display
+├ ƒ /retail/credit
+├ ƒ /retail/dashboard
+├ ƒ /retail/day-close
+├ ƒ /retail/prices
+├ ƒ /retail/products
+├ ƒ /retail/products/import
+├ ƒ /retail/reports
+├ ƒ /retail/schemes
+├ ƒ /retail/settings
+├ ƒ /retail/stock
+├ ƒ /retail/stock/labels
+├ ƒ /retail/stock/receive
+├ ƒ /retail/transfers
+├ ƒ /rider
+├ ƒ /self-orders
+├ ƒ /settings
+├ ƒ /settings/backup
+├ ƒ /settings/branches
+├ ƒ /settings/business-day
+├ ƒ /settings/charges
+├ ƒ /settings/delivery
+├ ƒ /settings/display
+├ ƒ /settings/fbr
+├ ƒ /settings/kitchen
+├ ƒ /settings/payments
+├ ƒ /settings/receipt
+├ ƒ /settings/roles
+├ ƒ /settings/sections
+├ ƒ /settings/shortcuts
+├ ƒ /settings/stock-reasons
+├ ƒ /settings/storefront
+├ ƒ /settings/storefront/qr
+├ ƒ /settings/storefront/qr-print
+├ ƒ /settings/taxes
+├ ƒ /shifts/history
+├ ƒ /staff
+├ ƒ /store-management
+├ ƒ /store/[slug]
+├ ƒ /till
+├ ƒ /till/sessions
+├ ƒ /waiter
+├ ƒ /waiter/my-orders
+└ ƒ /warehouse
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+
+
+added 21 packages in 3s
+
+----- tauri-build.log (last 120 lines) -----
+   Compiling raw-window-handle v0.6.2
+   Compiling zeroize v1.9.2
+   Compiling tracing v0.1.44
+   Compiling miniz_oxide v0.9.1
+   Compiling cookie v0.18.3
+   Compiling flate2 v1.1.11
+   Compiling crossbeam-channel v0.5.17
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling miniz_oxide v0.8.9
+   Compiling tauri v2.12.7
+   Compiling fdeflate v0.3.7
+   Compiling vswhom-sys v0.1.3
+   Compiling getrandom v0.2.17
+   Compiling webview2-com-macros v0.8.1
+   Compiling windows-version v0.1.7
+   Compiling untrusted v0.9.0
+   Compiling const-oid v0.10.3
+   Compiling digest v0.11.3
+   Compiling webview2-com v0.39.1
+   Compiling png v0.18.1
+   Compiling rustls-pki-types v1.16.0
+   Compiling tauri-plugin v2.7.4
+   Compiling http-body v1.1.0
+   Compiling futures-macro v0.3.34
+   Compiling rustls v0.23.46
+   Compiling httparse v1.10.1
+   Compiling wry v0.57.4
+   Compiling byteorder v1.5.0
+   Compiling futures-task v0.3.34
+   Compiling cpufeatures v0.3.1
+   Compiling slab v0.4.12
+   Compiling muda v0.20.0
+   Compiling tauri-runtime v2.12.4
+   Compiling futures-util v0.3.34
+   Compiling sha2 v0.11.2
+   Compiling ico v0.6.0
+   Compiling rustls-webpki v0.103.17
+   Compiling keyboard-types v0.8.3
+   Compiling generic-array v0.14.7
+   Compiling tauri-runtime-wry v2.12.5
+   Compiling option-ext v0.2.0
+   Compiling tower-service v0.3.3
+   Compiling unicode-segmentation v1.13.3
+   Compiling getrandom v0.3.4
+   Compiling try-lock v0.2.5
+   Compiling subtle v2.6.1
+   Compiling tray-icon v0.25.1
+   Compiling want v0.3.2
+   Compiling tao v0.37.3
+   Compiling dirs-sys v0.5.0
+   Compiling vswhom v0.1.0
+   Compiling tauri-codegen v2.7.6
+   Compiling softbuffer v0.4.8
+   Compiling rustc_version v0.4.1
+   Compiling winreg v0.56.0
+   Compiling serialize-to-javascript-impl v0.1.2
+   Compiling windows_x86_64_msvc v0.53.1
+   Compiling atomic-waker v1.1.2
+   Compiling hyper v1.13.0
+   Compiling serialize-to-javascript v0.1.2
+   Compiling embed-resource v3.0.12
+   Compiling tauri-macros v2.7.6
+   Compiling dirs v7.0.0
+   Compiling window-vibrancy v0.8.1
+   Compiling constant_time_eq v0.6.2
+   Compiling sync_wrapper v1.0.2
+   Compiling futures-channel v0.3.34
+   Compiling windows-registry v0.6.1
+   Compiling serde_repr v0.1.21
+   Compiling mime v0.3.18
+   Compiling ipnet v2.12.2
+   Compiling tower-layer v0.3.3
+   Compiling tower v0.5.3
+   Compiling hyper-util v0.1.21
+   Compiling tauri-winres v0.3.7
+   Compiling tokio-rustls v0.26.6
+   Compiling tauri-plugin-updater v2.14.1
+   Compiling tauri-plugin-shell v2.6.0
+   Compiling encoding_rs v0.8.44
+   Compiling cargo_toml v1.0.1
+   Compiling futures-sink v0.3.34
+   Compiling static_vcruntime v3.0.0
+   Compiling tauri-build v2.7.6
+   Compiling tokio-util v0.7.20
+   Compiling hyper-rustls v0.27.10
+   Compiling windows-targets v0.53.5
+   Compiling tower-http v0.6.11
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling http-body-util v0.1.5
+   Compiling simdutf8 v0.1.5
+   Compiling typed-path v0.13.0
+   Compiling multiversion_no_op v1.0.0
+   Compiling core_detect v1.0.0
+   Compiling zip v9.8.2
+   Compiling tempfile v3.27.0
+   Compiling reqwest v0.13.5
+   Compiling digest v0.10.7
+   Compiling windows-sys v0.60.2
+   Compiling kkr-desktop-pos v2.36.0 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
+   Compiling open v5.4.5
+   Compiling os_pipe v1.2.3
+   Compiling shared_child v1.1.2
+   Compiling minisign-verify v0.3.0
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling tauri-plugin-single-instance v2.5.5
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+    --> src\main.rs:1398:10
+     |
+1398 |         .open(path.to_string_lossy().to_string(), None)
+     |          ^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 7m 02s
+       Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
+
+----- stage.log (last 120 lines) -----
+
+    Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d----          11/29/2026  2:56 PM                node
+d----          11/29/2026  2:56 PM                pos-server
+d----          11/29/2026  2:56 PM                realtime
+d----          11/29/2026  2:56 PM                postgres
+d----          11/29/2026  2:56 PM                db-init
+d----          11/29/2026  2:56 PM                media
+
+    Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources\sync
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d----          11/29/2026  2:56 PM                lib
+Staged 116 media files
+Staged sync engine
+
+
+----- nsis.log (last 120 lines) -----
+Processing config: C:\Program Files (x86)\NSIS\nsisconf.nsh
+Processing script file: "kkr-desktop-setup.nsi" (ACP)
+
+Processed 1 file, writing output (x86-unicode):
+
+Output: "D:\a\kr-desktop-app\kr-desktop-app\installer\kkr-desktop-pos-setup-2.35.0.exe"
+Install: 1 page (64 bytes), 1 section (2072 bytes), 13408 instructions (375424 bytes), 7956 strings (628904 bytes), 1 language table (230 bytes).
+Uninstall: 2 pages (192 bytes), 1 section (2072 bytes), 85 instructions (2380 bytes), 109 strings (4008 bytes), 1 language table (254 bytes).
+Datablock optimizer saved 1148 KiB (~0.3%).
+
+Using lzma (compress whole) compression.
+
+EXE header size:               51200 / 38912 bytes
+Install code:                          (1007158 bytes)
+Install data:                          (316622014 bytes)
+Uninstall code+data:                   (30442 bytes)
+Compressed data:            76239701 / 317659614 bytes
+CRC (0x8B7F2C04):                  4 / 4 bytes
+
+Total size:                 76290905 / 317698530 bytes (24.0%)
+
+----- smoke.log (last 120 lines) -----
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/054_custom_ingredients_recipes.sql:56: NOTICE:  constraint "ingredients_purchase_unit_pair" of relation "ingredients" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/054_custom_ingredients_recipes.sql:92: NOTICE:  constraint "recipe_lines_kind_check" of relation "recipe_lines" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/054_custom_ingredients_recipes.sql:97: NOTICE:  constraint "recipe_lines_kind_shape" of relation "recipe_lines" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/069_desi_section_inventory.sql:54: NOTICE:  policy "inventory_sections_tenant_isolation" for relation "inventory_sections" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/069_desi_section_inventory.sql:103: NOTICE:  policy "stock_demands_tenant_isolation" for relation "stock_demands" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/069_desi_section_inventory.sql:127: NOTICE:  policy "stock_demand_lines_tenant_isolation" for relation "stock_demand_lines" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/074_expense_management.sql:71: NOTICE:  policy "expense_recurring_templates_tenant_isolation" for relation "expense_recurring_templates" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/074_expense_management.sql:91: NOTICE:  policy "expense_recurring_drafts_tenant_isolation" for relation "expense_recurring_drafts" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/081_demand_templates.sql:68: NOTICE:  policy "demand_templates_tenant_isolation" for relation "demand_templates" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/081_demand_templates.sql:89: NOTICE:  policy "demand_template_lines_tenant_isolation" for relation "demand_template_lines" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:127: NOTICE:  column "id" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:128: NOTICE:  column "slug" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:129: NOTICE:  column "name" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:130: NOTICE:  column "business_type" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:131: NOTICE:  column "plan_name" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:132: NOTICE:  column "monthly_fee_paisa" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:133: NOTICE:  column "owner_name" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:134: NOTICE:  column "owner_email" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:135: NOTICE:  column "owner_password_hash" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:136: NOTICE:  column "owner_pin_hash" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:137: NOTICE:  column "status" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:138: NOTICE:  column "steps" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:139: NOTICE:  column "error" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:140: NOTICE:  column "app_url" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:141: NOTICE:  column "login_url" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:142: NOTICE:  column "realtime_url" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:143: NOTICE:  column "db_name" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:144: NOTICE:  column "branch_name" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:145: NOTICE:  column "created_by_admin_id" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:146: NOTICE:  column "created_at" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/087_provision_jobs.sql:147: NOTICE:  column "updated_at" of relation "provision_jobs" already exists, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/094_supplier_payables.sql:86: NOTICE:  policy "supplier_payments_tenant_isolation" for relation "supplier_payments" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/098_order_void_requests.sql:48: NOTICE:  policy "order_void_requests_tenant_isolation" for relation "order_void_requests" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/099_till_expenses.sql:49: NOTICE:  policy "till_expenses_tenant_isolation" for relation "till_expenses" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/104_role_permissions.sql:42: NOTICE:  policy "role_permissions_tenant_isolation" for relation "role_permissions" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/106_till_receipts.sql:56: NOTICE:  policy "till_receipts_tenant_isolation" for relation "till_receipts" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/125_stock_pool_system.sql:47: NOTICE:  policy "stock_pools_tenant_isolation" for relation "stock_pools" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/125_stock_pool_system.sql:73: NOTICE:  policy "pool_items_tenant_isolation" for relation "pool_items" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/125_stock_pool_system.sql:96: NOTICE:  policy "pool_balances_tenant_isolation" for relation "pool_balances" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/125_stock_pool_system.sql:126: NOTICE:  policy "pool_transactions_tenant_isolation" for relation "pool_transactions" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/135_custom_units.sql:40: NOTICE:  policy "tenants_tenant_isolation" for relation "custom_units" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/137_ingredient_permanent_code.sql:105: NOTICE:  trigger "trg_ingredients_assign_code" for relation "ingredients" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/137_ingredient_permanent_code.sql:121: NOTICE:  trigger "trg_ingredients_code_immutable" for relation "ingredients" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/145_agent_audit_log.sql:68: NOTICE:  policy "agent_audit_log_tenant_isolation" for relation "agent_audit_log" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/145_agent_audit_log.sql:74: NOTICE:  policy "agent_pending_confirmations_tenant_isolation" for relation "agent_pending_confirmations" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/146_agent_chats.sql:66: NOTICE:  policy "agent_chats_tenant_isolation" for relation "agent_chats" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/146_agent_chats.sql:72: NOTICE:  policy "agent_chat_messages_tenant_isolation" for relation "agent_chat_messages" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/147_agent_session_context.sql:68: NOTICE:  policy "agent_session_context_tenant_isolation" for relation "agent_session_context" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/149_item_cancellations.sql:46: NOTICE:  policy "item_cancellations_tenant_isolation" for relation "item_cancellations" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/900_desktop_live_schema_parity.sql:67: NOTICE:  policy "tenants_tenant_isolation" for relation "rider_payments" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/900_desktop_live_schema_parity.sql:98: NOTICE:  policy "tenants_tenant_isolation" for relation "rider_refund_adjustments" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/902_desktop_data_reset_month_closing.sql:62: NOTICE:  policy "tenants_tenant_isolation" for relation "data_reset_log" does not exist, skipping
+psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/902_desktop_data_reset_month_closing.sql:67: NOTICE:  policy "tenants_tenant_isolation" for relation "month_closings" does not exist, skipping
+SMOKE PHASE: migrations applied
+ setval 
+--------
+   3024
+(1 row)
+
+SMOKE PARITY OK
+SMOKE DEMAND TIME OK
+SMOKE RESET TABLES OK
+SMOKE PRICE FLAG OK
+SMOKE DEMANDS READ ROLES OK
+SMOKE USERS OK: 42 users seeded
+SMOKE PHASE: starting realtime server
+SMOKE REALTIME OK
+SMOKE PHASE: starting node server
+SMOKE VERSION PATCH OK
+SMOKE LICENSE PATCH OK
+SMOKE QR PATCH OK
+SMOKE SYNC PATCH OK
+SMOKE RADIUS PATCH OK
+SMOKE UI PATCH OK
+SMOKE RESIZE PATCH OK
+SMOKE POPUP PATCH OK
+SMOKE DEMAND AUTODELIVER OK
+SMOKE DESIGN2 PATCH OK
+SMOKE DATE PARSER OK
+SMOKE CANCEL PATCH OK
+SMOKE ENTRY PATCH OK
+SMOKE SHORTCUTS PATCH OK
+SMOKE DATA RESET OK
+SMOKE MONTH CLOSING OK
+SMOKE BACKUP OK
+SMOKE ORDER POPUPS OK
+SMOKE WALKING CUSTOMER OK
+SMOKE SAME ORDER GUARD OK
+SMOKE PRICE CHANGE OK
+SMOKE EDITED RATE OK
+SMOKE WALKING DEDUPE OK
+SMOKE GRID FLOOR OK
+SMOKE BAR CENTER OK
+SMOKE HEADER REFRESH OK
+SMOKE CODE DROPDOWN OK
+SMOKE MISMATCH NEVER BLOCK OK
+SMOKE PUNCH NEVER BLOCK OK
+SMOKE CONNECT BUTTON OK
+SMOKE LOCAL HUB REMOVED OK
+SMOKE WAITER NO ORDER QUEUE OK
+SMOKE DEMAND CONNECT PROMPT OK
+SMOKE NO QUEUE SYSTEM OK
+SMOKE CLASSIC ENTRY GAP OK
+SMOKE CONNECTED DEVICES OK
+SMOKE CONNECT STATE OK
+SMOKE HEADER TOOLS OK
+SMOKE MOBILE HEADER OK
+SMOKE LOGIN OK
+SMOKE OK: DB up, migrations applied, realtime health 200, login 200, CSS present, owner login POST 200
+----- pg.log (last 30 lines) -----
+2026-11-29 14:59:42.457 UTC [7752] LOG:  starting PostgreSQL 16.4, compiled by Visual C++ build 1940, 64-bit
+2026-11-29 14:59:42.461 UTC [7752] LOG:  listening on IPv6 address "::1", port 55432
+2026-11-29 14:59:42.461 UTC [7752] LOG:  listening on IPv4 address "127.0.0.1", port 55432
+2026-11-29 14:59:42.495 UTC [6372] LOG:  database system was shut down at 2026-11-29 14:59:42 UTC
+2026-11-29 14:59:42.503 UTC [7752] LOG:  database system is ready to accept connections
+2026-11-29 14:59:59.289 UTC [2872] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+	
+----- pgctl-err.log -----
+waiting for server to shut down.... done
+server stopped
