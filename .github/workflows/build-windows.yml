@@ -831,6 +831,10 @@ jobs:
                 # button beside Connect on waiter + section.
                 $removeHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-remove-connection" -SimpleMatch -List | Select-Object -First 1
                 if (-not $removeHit) { throw "remove-connection button missing from bundle (data-desktop-remove-connection not found)" }
+                # Update app (owner, Nov 29): manual update-check
+                # button beside Connect on waiter + section.
+                $updateHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-update-app" -SimpleMatch -List | Select-Object -First 1
+                if (-not $updateHit) { throw "update-app button missing from bundle (data-desktop-update-app not found)" }
                 Write-Output "SMOKE MOBILE HEADER OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.

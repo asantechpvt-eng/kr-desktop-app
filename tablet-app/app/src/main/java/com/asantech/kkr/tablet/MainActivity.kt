@@ -744,6 +744,28 @@ class MainActivity : AppCompatActivity() {
          * keep-alive service only holds locks (no targeting),
          * so it keeps serving the next pairing.
          */
+        /**
+         * Owner, Nov 29: the visible "Update app" button (POS
+         * headers, beside Connect) triggers the update check
+         * on demand — manual mode reports either way (dialog
+         * when a newer APK exists, a plain "App up to date
+         * hai" toast when already on the latest).
+         */
+        @JavascriptInterface
+        fun updateApp() {
+            try {
+                runOnUiThread {
+                    try {
+                        UpdateChecker.check(this@MainActivity, manual = true)
+                    } catch (e: Exception) {
+                        // Never let a bridge call crash the POS.
+                    }
+                }
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+
         @JavascriptInterface
         fun removeConnection() {
             try {

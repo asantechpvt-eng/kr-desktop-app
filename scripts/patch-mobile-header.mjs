@@ -1194,6 +1194,119 @@ import DesktopTillQr from "./DesktopTillQr";`,
       </div>`,
     1,
   ],
+
+  // ================= Update app button =================
+  // Owner, Nov 29: a visible manual "Update app" button beside
+  // Connect/Remove on the waiter + section headers (reachable
+  // while connected). Calls the tablet bridge, which runs the
+  // update check on demand — dialog when a newer APK exists,
+  // a plain "App up to date hai" toast when already latest.
+  [
+    waiterFile,
+    `              {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+            </button>
+          )}
+          {/* "Till se connect" (Nov 20 2026): the AsanHub pairing`,
+    `              {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+            </button>
+          )}
+          {hasTabletBridge && (
+            <button
+              type="button"
+              data-desktop-update-app="1"
+              title="Check for a tablet app update"
+              aria-label="Update app"
+              onClick={() => {
+                try {
+                  (
+                    window as unknown as {
+                      KkrTablet?: { updateApp?: () => void };
+                    }
+                  ).KkrTablet?.updateApp?.();
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="inline-flex min-h-11 shrink-0 items-center rounded-[5px] border border-line3 bg-panel px-3 py-2 text-sm font-medium text-ink2 shadow-sm transition hover:bg-raised max-[640px]:hidden"
+            >
+              Update app
+            </button>
+          )}
+          {/* "Till se connect" (Nov 20 2026): the AsanHub pairing`,
+    1,
+  ],
+  [
+    waiterFile,
+    `              {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setHubPairOpen(true)}`,
+    `              {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+            </button>
+          )}
+          {hasTabletBridge && (
+            <button
+              type="button"
+              data-desktop-update-app="1"
+              title="Check for a tablet app update"
+              aria-label="Update app"
+              onClick={() => {
+                try {
+                  (
+                    window as unknown as {
+                      KkrTablet?: { updateApp?: () => void };
+                    }
+                  ).KkrTablet?.updateApp?.();
+                } catch {
+                  /* ignore */
+                }
+              }}
+              className="inline-flex min-h-11 shrink-0 items-center rounded-[5px] border border-line3 bg-panel px-3 py-2 text-sm font-medium text-ink2 shadow-sm transition hover:bg-raised"
+            >
+              Update app
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setHubPairOpen(true)}`,
+    1,
+  ],
+  [
+    sectionFile,
+    `            {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+          </button>
+        )}
+      </div>`,
+    `            {confirmRemoveConn ? "Tap again to remove" : "Remove connection"}
+          </button>
+        )}
+        {hasTabletBridge && (
+          <button
+            type="button"
+            data-desktop-update-app="1"
+            title="Check for a tablet app update"
+            aria-label="Update app"
+            onClick={() => {
+              try {
+                (
+                  window as unknown as {
+                    KkrTablet?: { updateApp?: () => void };
+                  }
+                ).KkrTablet?.updateApp?.();
+              } catch {
+                /* ignore */
+              }
+            }}
+            className="inline-flex min-h-11 shrink-0 items-center rounded-[5px] border border-line3 bg-panel px-3 py-2 text-sm font-medium text-ink2 shadow-sm transition hover:bg-raised"
+          >
+            Update app
+          </button>
+        )}
+      </div>`,
+    1,
+  ],
 ];
 
 let waiter;
@@ -1204,7 +1317,7 @@ try {
   process.exit(1);
 }
 
-if (waiter.includes('data-desktop-remove-connection')) {
+if (waiter.includes('data-desktop-update-app')) {
   console.log("Mobile header + local-connection wording already present — patch skipped.");
   process.exit(0);
 }
