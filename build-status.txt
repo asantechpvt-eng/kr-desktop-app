@@ -1,5 +1,82 @@
-build-status: success
-ref: refs/tags/v2.38.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46292843060
-at: 2026-11-29 18:32:38 +00:00
-steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=success sign=success publish_update=success
+build-status: failure
+ref: refs/tags/v2.39.0
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46326090652
+at: 2026-11-29 23:58:34 +00:00
+steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=failure patch_price=skipped patch_sameorder=skipped patch_mismatch=skipped patch_punch=skipped patch_connect=skipped pos_build=skipped tauri_build=skipped stage=skipped nsis_install=skipped nsis=skipped smoke=skipped upload=skipped sign=skipped publish_update=skipped
+
+----- patch-realtime.log (last 120 lines) -----
+realtimeUrl patched for desktop LAN tablets.
+
+----- patch-version.log (last 120 lines) -----
+DesktopVersionUpdate patched into AppShell sidebar footer.
+
+----- patch-license.log (last 120 lines) -----
+DesktopLicenseGate patched into AppShell.
+DesktopLicenseCard wired into Settings page.
+DesktopLicenseCard.tsx written.
+License patches done.
+
+----- patch-qr.log (last 120 lines) -----
+DesktopQrCard wired into Settings page.
+DesktopQrCard.tsx written.
+QR pairing patch done.
+
+----- patch-sync.log (last 120 lines) -----
+DesktopSyncFooter patched into AppShell.
+DesktopSyncCard wired into Settings page.
+DesktopSyncCard.tsx written.
+Sync patches done.
+
+----- patch-radius.log (last 120 lines) -----
+Border-radius 5px rule appended to globals.css.
+
+----- patch-ui.log (last 120 lines) -----
+Desktop UI patch applied (Classic fields, Net Total, Log out, header Refresh, wrapper).
+
+----- patch-resize.log (last 120 lines) -----
+Classic rail drag-resize patched into ClassicTillView.
+
+----- patch-popup.log (last 120 lines) -----
+Tablet no-signal popup patched into TillApp.
+
+----- patch-demand.log (last 120 lines) -----
+MySectionApp: demand queue removed (connected-only).
+DemandsApp: demand queue removed (connected-only).
+Demand no-queue patch done.
+
+----- patch-demand-auto.log (last 120 lines) -----
+MySectionApp: demand auto-deliver patched.
+DemandsApp: demand auto-deliver patched.
+demands route: demand auto-deliver patched.
+section-inventory-server: demand auto-deliver patched.
+Demand auto-deliver patch done.
+
+----- patch-reset.log (last 120 lines) -----
+Data reset + backup + month closing cards wired into Settings page.
+Data reset roles lib written.
+Data reset API route written.
+Month closing API route written.
+Backup API route written.
+DesktopDataResetCard.tsx written.
+DesktopMonthClosingCard.tsx written.
+DesktopBackupCard.tsx written.
+Data reset page written.
+Data Reset sidebar entry wired into AppShell.
+Data reset + month closing + backup patches done.
+
+----- patch-design2.log (last 120 lines) -----
+Design round 2 applied (zebra, header numbers, Bill/Payment, F6/F9, List removed).
+
+----- patch-date.log (last 120 lines) -----
+packages/db: DATE columns now return YYYY-MM-DD strings.
+Date parser patch done.
+
+----- patch-cancel.log (last 120 lines) -----
+item-cancellations.ts: cancellations land approved (no owner gate).
+TillApp.tsx: cancellation reason required at the till; removal waits for the reason (Keep/×/Esc backs out).
+ItemCancellationReasonDialog.tsx: desktop wording + Keep only with onCancel + ×/Esc escape.
+Cancel no-approval patch done.
+
+----- patch-entry.log (last 120 lines) -----
+PATCH FAILED: anchor found 0x (expected 1x) in pos-repo\apps\app\app\till\ClassicTillView.tsx:             Waiter Orders
+          </button>...
