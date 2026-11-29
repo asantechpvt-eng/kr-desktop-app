@@ -418,3 +418,47 @@ till IP change must self-heal, no re-scan/re-pairing). Implemented:
   blocked by this VM's UDP-send sandbox — EPERM). Kotlin: no local
   compiler available (Gradle daemon TCP block) — careful review only;
   CI `build-android.yml` is the compile proof (not triggered).
+
+## Sync default = Live + zero-config login + session-proof drain (Nov 30, 2026)
+
+Owner order Nov 30 ~02:23-02:24 PKT: Live (pos.kkrrestaurant.com)
+is the DEFAULT sync target, sync connects by itself (nobody opens
+Server Sync settings), and data must reach the target whether or
+not a till session is open there.
+
+- **Defaults + one-time migration** (`src-tauri/src/main.rs`):
+  fresh installs default to target=live, enabled=true. Existing
+  installs migrate once (marker `liveDefaultMigrated` in
+  sync-settings.json): saved "staging"/unset -> live + enabled;
+  any other saved target respected; `save_sync_settings` stamps
+  the marker so a later manual choice is never stomped.
+- **Zero-config login** (`capture_sync_login` command +
+  `scripts/patch-sync-login-capture.mjs`, patch #38): the login
+  page hands each successful desktop sign-in to the shell.
+  Desktop users ARE live users (Nov 27 live copy, same hashes),
+  so the typed password is the live password. Stored like the
+  settings save (app-data, never returned/logged). Fill-only:
+  only owner/supervisor/manager/cashier; replaced only when none
+  stored or last status is login_failed (identity stability —
+  NOT_YOUR_SESSION).
+- **Session-proof drain** (bridge + engine): bridge now emits
+  `session_close` for locally-closed sessions (blind count from
+  the local close); engine drains PER LOCAL SESSION, oldest
+  first (open -> sales -> close), so a multi-day backlog lands
+  in one run and no day is adopted into a still-open
+  previous-day session. STALE_SESSION / SESSION_CLOSED sale
+  verdicts stay queued (retryable) instead of hard-failing;
+  SESSION_ALREADY_CLOSED resolves a close. Adopted wrong-day
+  sessions are re-offered (bridge, incl. tracked sessions with
+  no new orders) and queued sales normalize to the fresh
+  session id (engine).
+- **Proofs (Nov 30)**: unit — bridge 20/20, mock 18/18,
+  defaults 13/13 (new tests/run-sync-defaults-test.mjs);
+  mirror-CI 38 patches exit 0, tsc clean, build exit 0;
+  rustfmt parse clean. Real staging E2E: foreign Nov 28 session
+  open -> sale kept (not lost); session closed on staging ->
+  order landed (#10, Rs 40 paid, fresh session); close synced
+  blind=expected=Rs 540.00; backdated Nov 28 order landed in
+  its own day's session + closed (#7); re-run 0 ops. Live
+  reachability read-only: GET /login 200. First sync to LIVE =
+  owner proof on his PC (never test data to live).

@@ -21,6 +21,7 @@ fn main() {
             "save_sync_settings",
             "check_sync_connection",
             "run_sync_now",
+            "capture_sync_login",
         ]),
     ))
     .expect("failed to run tauri-build");

@@ -16,7 +16,8 @@
     "allow-get-sync-settings",
     "allow-save-sync-settings",
     "allow-check-sync-connection",
-    "allow-run-sync-now"
+    "allow-run-sync-now",
+    "allow-capture-sync-login"
   ],
   "remote": {
     "urls": [

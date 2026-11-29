@@ -14,7 +14,10 @@ export async function loadConfig(overrides = {}) {
     file = {};
   }
   const cfg = {
-    baseUrl: process.env.KKR_SYNC_BASE_URL || file.baseUrl || "https://kkr.asanaipos.com",
+    // Owner (Nov 30 2026): Live is the default sync target. The
+    // shell always passes KKR_SYNC_BASE_URL + a generated config,
+    // so this fallback only governs bare CLI runs.
+    baseUrl: process.env.KKR_SYNC_BASE_URL || file.baseUrl || "https://pos.kkrrestaurant.com",
     tenant: process.env.KKR_SYNC_TENANT || file.tenant || "kkr",
     branchId: process.env.KKR_SYNC_BRANCH_ID || file.branchId || "",
     batchSize: Math.min(50, Number(process.env.KKR_SYNC_BATCH || file.batchSize || 50)),

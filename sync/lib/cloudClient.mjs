@@ -89,6 +89,19 @@ export function makeClient(baseUrl, cookie) {
 // Rules (POS lib/outbox.ts): an op leaves the queue ONLY on created/duplicate.
 // ALREADY_PAID error = confirmed duplicate money (order already paid on the
 // server): resolve it, but keep a cash-handling note for the cashier.
+//
+// Desktop-engine overrides (owner, Nov 30 2026: data must reach
+// the target whether or not a session is open there):
+//   - STALE_SESSION / SESSION_CLOSED on a SALE: the server marks
+//     these retryable:false for the web till (whose cashier is
+//     present to act), but here they only mean "the target's
+//     session state is not ready for this sale YET" — the
+//     engine's own open/close sequencing (or the next run)
+//     heals them. Hard-failing would strand the sale forever.
+//     Kept queued, with the note visible.
+//   - SESSION_ALREADY_CLOSED on a session_close: the target
+//     session is already closed — the close's whole purpose —
+//     so the op is resolved, never re-offered forever.
 export function applyVerdicts(queuedOps, results) {
   const byRef = new Map((results || []).map((r) => [r.clientRef, r]));
   const resolved = [];
@@ -109,6 +122,22 @@ export function applyVerdicts(queuedOps, results) {
     } else if (r.status === "error" && r.code === "ALREADY_PAID") {
       resolved.push(q);
       notes.push(`ALREADY PAID — order #${r.orderNumber ?? "?"} Rs ${((r.amountPaisa ?? 0) / 100).toFixed(2)} already on server; cash taken at till needs handling (see verdict).`);
+    } else if (
+      r.status === "error" &&
+      r.code === "SESSION_ALREADY_CLOSED" &&
+      q.op.kind === "session_close"
+    ) {
+      resolved.push(q);
+      notes.push(`session close ${q.op.clientRef} resolved: target session already closed`);
+    } else if (
+      r.status === "error" &&
+      (r.code === "STALE_SESSION" || r.code === "SESSION_CLOSED") &&
+      (q.op.kind === "offline_sale" || String(q.op.kind).startsWith("saved_order"))
+    ) {
+      q.attempts = (q.attempts || 0) + 1;
+      q.lastError = `${r.code}: ${r.error || "Sync rejected"} (waiting for the target session state — retries automatically)`;
+      kept.push(q);
+      notes.push(`sale ${q.op.clientRef} kept: ${r.code} — will land once the target session state settles`);
     } else if (r.status === "error") {
       q.attempts = (q.attempts || 0) + 1;
       q.lastError = `${r.code || "REJECTED"}: ${r.error || "Sync rejected"}`;

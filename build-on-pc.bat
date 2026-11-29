@@ -199,6 +199,8 @@ node scripts\patch-recent-open-only.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-tablet-bottom-safe.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-sync-login-capture.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------

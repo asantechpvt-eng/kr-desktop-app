@@ -1,11 +1,15 @@
 // Desktop-only Server Sync patches (owner, Nov 28): choose WHICH
-// subdomain the desktop app syncs with (staging kkr.asanaipos.com
-// first for testing; live pos.kkrrestaurant.com later), see the
-// connection status next to it, and offline work copies up to the
-// chosen server. The restaurant NEVER depends on the subdomain —
-// all work happens offline on the till PC; the copy exists for the
-// AsanAI agent's record answers + backup. Sync is DEFAULT OFF and
-// persistent; when ON it runs in the background every 5 minutes.
+// subdomain the desktop app syncs with (live pos.kkrrestaurant.com
+// by default — owner, Nov 30 2026; staging kkr.asanaipos.com
+// stays selectable), see the connection status next to it, and
+// offline work copies up to the chosen server. The restaurant
+// NEVER depends on the subdomain — all work happens offline on
+// the till PC; the copy exists for the AsanAI agent's record
+// answers + backup. Sync is ON by default (Nov 30 2026) and
+// persistent; it runs in the background every 5 minutes. The
+// login is captured at desktop sign-in
+// (scripts/patch-sync-login-capture.mjs) so nobody has to open
+// these controls for sync to connect.
 //
 // 1. Settings gets DesktopSyncCard (new file + import/render in
 //    settings/page.tsx, right after the DesktopQrCard the QR patch
@@ -52,7 +56,7 @@ const FORM_HOOK = `type DesktopSyncSettings = {
 
 function useDesktopSync() {
   const [settings, setSettings] = useState<DesktopSyncSettings | null>(null);
-  const [target, setTarget] = useState("staging");
+  const [target, setTarget] = useState("live");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [enabled, setEnabled] = useState(false);
@@ -63,7 +67,7 @@ function useDesktopSync() {
   const apply = useCallback((raw: string) => {
     const s = JSON.parse(raw) as DesktopSyncSettings;
     setSettings(s);
-    setTarget(s.target || "staging");
+    setTarget(s.target || "live");
     setEmail(s.email || "");
     setEnabled(Boolean(s.enabled));
     if (s.status) setStatus(s.status);
@@ -188,8 +192,8 @@ const FORM_JSX = (sync) => `      <div className="flex flex-wrap items-center ga
           aria-label="Sync server"
           className="min-w-64 flex-1 rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
         >
-          <option value="staging">Staging — kkr.asanaipos.com</option>
           <option value="live">Live — pos.kkrrestaurant.com</option>
+          <option value="staging">Staging — kkr.asanaipos.com</option>
         </select>
         <span className={"text-sm font-bold " + desktopSyncStatusText(${sync}.status).cls}>
           {desktopSyncStatusText(${sync}.status).text}
@@ -256,14 +260,16 @@ const FORM_JSX = (sync) => `      <div className="flex flex-wrap items-center ga
 const CARD_FILE = `"use client";
 
 // Desktop app only (KKR Desktop POS shell): the Server Sync card in
-// Settings — pick the subdomain (staging first; live later), see
-// the connection status, save the sync login, turn automatic sync
-// ON/OFF (default OFF), run a sync now, and see when records last
-// synced. The restaurant never depends on the subdomain: all work
-// happens offline on this PC; the copy exists for the AsanAI
-// agent's record answers + backup. Renders nothing in a normal
-// browser — window.__TAURI__ exists only inside the desktop app,
-// so the live web POS is unaffected. Injected at build time by
+// Settings — pick the subdomain (live by default; staging stays
+// selectable), see the connection status, save the sync login,
+// turn automatic sync ON/OFF (ON by default), run a sync now, and
+// see when records last synced. The login is captured at desktop
+// sign-in, so this card is for manual control only. The
+// restaurant never depends on the subdomain: all work happens
+// offline on this PC; the copy exists for the AsanAI agent's
+// record answers + backup. Renders nothing in a normal browser —
+// window.__TAURI__ exists only inside the desktop app, so the
+// live web POS is unaffected. Injected at build time by
 // scripts/patch-sync-settings.mjs (kr-desktop-app repo).
 
 import { useCallback, useEffect, useState } from "react";

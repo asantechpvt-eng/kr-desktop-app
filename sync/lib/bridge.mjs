@@ -57,20 +57,30 @@
 //   - Delivery rider is NOT carried (the server validates the rider
 //     on the target; local rider ids may not exist there). The
 //     delivery order itself, address, phone and fee all sync.
-//   - Session money ops (expenses, receipts, closes, clock ops) are
-//     phase 2: only session_open is bridged, so target sessions stay
-//     open. Sales still land on the right cashier/branch/day.
+//   - Session money ops (expenses, receipts, clock ops) are phase
+//     2. Session CLOSE is bridged (owner, Nov 30 2026: data must
+//     reach the target whether or not a session is open there):
+//     a locally-closed session closes on the target too, freeing
+//     the slot so the next day's session_open creates that day's
+//     own session instead of being ADOPTED into a still-open
+//     previous-day session (whose sales would then be refused
+//     STALE_SESSION). The engine drains per local session
+//     (open -> sales -> close) and treats STALE_SESSION /
+//     SESSION_CLOSED sale verdicts as retryable, so a blocked
+//     close delays — never loses — later sales.
 //   - A local session spanning multiple trading days: later-day
-//     sales can be refused STALE_SESSION by the server (its rule,
-//     mirrored faithfully). Cashiers who close/open daily — the
-//     normal till flow — never hit this.
+//     sales wait (retryable) until the session closes locally and
+//     its close syncs; they then re-home onto the open session.
+//     Cashiers who close/open daily — the normal till flow —
+//     never hit this.
 //
 // Tracking file (paths.syncTracking): {
 //   orders:   { [localOrderId]: { clientRef, serverOrderId,
 //               serverOrderNumber, pushedStatus, pushedUpdatedAt,
 //               linesHash } },
 //   sessions: { [localSessionId]: { clientRef, localSessionId,
-//               serverSessionId } }
+//               serverSessionId, serverSessionDay, closeClientRef,
+//               closeLanded } }
 // }
 // recordResults() folds engine verdicts into it after every push.
 import { createHash } from "node:crypto";
@@ -160,7 +170,11 @@ export async function writeTracking(trackingPath, tracking) {
 
 // Fold one push run's verdicts into the tracking file. Only
 // created/duplicate verdicts count as landed (silence is never
-// success — the engine's Guarantee #1). Returns counts.
+// success — the engine's Guarantee #1). One exception: a
+// session_close refused SESSION_ALREADY_CLOSED means the target
+// session is already closed (the close's whole purpose) — record
+// it as landed so the bridge never re-offers the close forever.
+// Returns counts.
 export async function recordResults(cfg, results) {
   const trackingPath = cfg.paths.syncTracking;
   const tracking = await readTracking(trackingPath);
@@ -170,24 +184,46 @@ export async function recordResults(cfg, results) {
   }
   for (const [sessionId, t] of Object.entries(tracking.sessions)) {
     byRef.set(t.clientRef, { kind: "session", id: sessionId, entry: t });
+    if (t.closeClientRef) {
+      byRef.set(t.closeClientRef, { kind: "session-close", id: sessionId, entry: t });
+    }
   }
   let ordersRecorded = 0;
   let sessionsRecorded = 0;
+  let closesRecorded = 0;
   for (const r of results || []) {
-    if (!r || (r.status !== "created" && r.status !== "duplicate")) continue;
+    if (!r) continue;
     const hit = byRef.get(r.clientRef);
     if (!hit) continue;
+    if (hit.kind === "session-close") {
+      if (
+        r.status === "created" ||
+        r.status === "duplicate" ||
+        (r.status === "error" && r.code === "SESSION_ALREADY_CLOSED")
+      ) {
+        hit.entry.closeLanded = true;
+        closesRecorded++;
+      }
+      continue;
+    }
+    if (r.status !== "created" && r.status !== "duplicate") continue;
     if (hit.kind === "order") {
       if (r.orderId) hit.entry.serverOrderId = r.orderId;
       if (r.orderNumber != null) hit.entry.serverOrderNumber = r.orderNumber;
       ordersRecorded++;
     } else {
       if (r.sessionId) hit.entry.serverSessionId = r.sessionId;
+      // The verdict's trading day tells the bridge whether this
+      // session landed as its OWN day's session or was adopted
+      // into a still-open previous-day one (adoption returns the
+      // adopted session's day) — see the re-offer guard in
+      // buildOpsFromRows.
+      if (r.sessionTradingDay) hit.entry.serverSessionDay = r.sessionTradingDay;
       sessionsRecorded++;
     }
   }
   await writeTracking(trackingPath, tracking);
-  return { ordersRecorded, sessionsRecorded };
+  return { ordersRecorded, sessionsRecorded, closesRecorded };
 }
 
 // ---------------------------------------------------------------------------
@@ -237,6 +273,21 @@ function toIso(v) {
   if (!v) return null;
   const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+// Business day (yyyy-mm-dd) of an instant, mirroring POS
+// lib/session-day.ts tradingDayOf: the Asia/Karachi date of
+// (instant - dayStart). PKT is UTC+5 year-round (no DST), so a
+// fixed millisecond offset is exact. dayStart is the tenant's
+// business_day_start ("HH:MM", default "00:00" — the midnight
+// rule). Used only to tell whether a landed session is its own
+// day's session or an adopted previous-day one.
+export function businessDayOf(iso, dayStart = "00:00") {
+  const t = Date.parse(iso ?? "");
+  if (!Number.isFinite(t)) return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(dayStart ?? "00:00").trim());
+  const mins = m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+  return new Date(t - mins * 60_000 + 5 * 3_600_000).toISOString().slice(0, 10);
 }
 
 function buildLine(item) {
@@ -492,12 +543,42 @@ export function buildOpsFromRows(rows, ctx) {
     };
   }
 
-  // session_open ops first (the engine drains them in Phase 0 and
-  // rewrites the sale ops' local: session ids from the verdicts).
+  // session_open ops first (the engine drains each local session
+  // as open -> sales -> close and rewrites the sale ops' local:
+  // session ids from the open verdicts). Candidates: sessions
+  // with orders built this run PLUS tracked sessions whose landed
+  // session is an adopted wrong-day one — their already-queued
+  // sales still name the adopted session, so the re-offer must
+  // fire even when no new order is built (proven on staging,
+  // Nov 30 2026: without it the queued sale names the closed
+  // adopted session forever).
+  const openCandidates = new Map(sessionsNeeded);
+  for (const [id, t] of Object.entries(tracking.sessions)) {
+    if (!t?.serverSessionId || !t?.serverSessionDay) continue;
+    const s = rows.sessionsById.get(id);
+    if (!s) continue;
+    const localDay = businessDayOf(s.opened_at, rows.businessDayStart);
+    if (localDay && localDay !== t.serverSessionDay) openCandidates.set(id, s);
+  }
   const sessionOps = [];
-  for (const session of sessionsNeeded.values()) {
+  for (const session of openCandidates.values()) {
     const trackedSession = tracking.sessions[session.id];
-    if (trackedSession?.serverSessionId) continue; // already landed
+    // Already landed — UNLESS the landed session is an ADOPTED
+    // previous-day session (applySessionOpen returns the still-
+    // open earlier session when one exists). Sales naming it
+    // would be refused STALE_SESSION, so re-offer the open: once
+    // the earlier session's close has landed, the re-offer
+    // creates this day's own session (adoption never stamps the
+    // op's client_ref on the adopted row, so the server dedup
+    // pre-check does not swallow the re-offer).
+    const landedDay = trackedSession?.serverSessionDay ?? null;
+    const localDay = businessDayOf(session.opened_at, rows.businessDayStart);
+    if (
+      trackedSession?.serverSessionId &&
+      (!landedDay || !localDay || landedDay === localDay)
+    ) {
+      continue;
+    }
     const clientRef =
       trackedSession?.clientRef ??
       (isUuid(session.client_ref)
@@ -521,11 +602,71 @@ export function buildOpsFromRows(rows, ctx) {
     trackingPatch.sessions[session.id] = {
       clientRef,
       localSessionId: `local:${session.id}`,
+      // Cleared on a day-mismatch re-offer: the adopted id must
+      // not rewrite this session's sales until the fresh open
+      // verdict lands (held sales are safe; mis-attributed sales
+      // are not).
       serverSessionId: null,
     };
   }
 
-  return { ops: [...sessionOps, ...ops], skipped, notes, trackingPatch };
+  // session_close ops (owner, Nov 30 2026: data must reach the
+  // target whether or not a session is open there). Every
+  // locally-closed session that landed — or is landing this run —
+  // closes on the target too, freeing the slot so the NEXT day's
+  // session_open creates that day's own session instead of being
+  // adopted into a still-open previous-day session (whose sales
+  // the server then refuses STALE_SESSION). The blind count rides
+  // from the local close (expected cash when no count was taken);
+  // the server computes its own expected from the landed sales.
+  const closeOps = [];
+  const closeCandidates = new Map();
+  for (const s of sessionsNeeded.values()) closeCandidates.set(s.id, s);
+  for (const [id, t] of Object.entries(tracking.sessions)) {
+    if (!t?.serverSessionId) continue;
+    const s = rows.sessionsById.get(id);
+    if (s) closeCandidates.set(id, s);
+  }
+  for (const session of closeCandidates.values()) {
+    if (session.status !== "closed") continue;
+    const trackedSession = tracking.sessions[session.id];
+    if (trackedSession?.closeLanded) continue;
+    const targetBranchId = branchMap.get(session.branch_id);
+    if (!targetBranchId) {
+      skip("session_branch_unmapped", session.id);
+      continue;
+    }
+    const closeClientRef =
+      trackedSession?.closeClientRef ?? stableUuid(`session-close:${session.id}`);
+    closeOps.push({
+      clientRef: closeClientRef,
+      kind: "session_close",
+      queuedAt: nowIso,
+      branchId: targetBranchId,
+      sessionId: `local:${session.id}`,
+      blindCountPaisa:
+        session.blind_count_paisa != null
+          ? Number(session.blind_count_paisa) || 0
+          : Number(session.expected_paisa) || 0,
+      tillExpenseIds: [],
+      tillExpenseClientRefs: [],
+      tillReceiptIds: [],
+      tillReceiptClientRefs: [],
+      newExpense: null,
+      newReceipt: null,
+      handoverNote:
+        typeof session.handover_note === "string" && session.handover_note.trim()
+          ? session.handover_note.trim().slice(0, 500)
+          : null,
+      varianceNote: null,
+    });
+    trackingPatch.sessions[session.id] = {
+      ...(trackingPatch.sessions[session.id] ?? {}),
+      closeClientRef,
+    };
+  }
+
+  return { ops: [...sessionOps, ...ops, ...closeOps], skipped, notes, trackingPatch };
 }
 
 // ---------------------------------------------------------------------------
@@ -540,7 +681,7 @@ export async function runBridge(cfg, ctx) {
 
   const settingsRows = await psqlJson(
     cfg,
-    agg("SELECT rounding_rule, promotions_stacking FROM tenant_settings LIMIT 1"),
+    agg("SELECT rounding_rule, promotions_stacking, business_day_start FROM tenant_settings LIMIT 1"),
   );
   const localBranches = await psqlJson(
     cfg,
@@ -593,7 +734,8 @@ export async function runBridge(cfg, ctx) {
     cfg,
     agg(
       `SELECT id, branch_id, opening_float_paisa, opened_at, status,
-              client_ref
+              client_ref, blind_count_paisa, expected_paisa,
+              closed_at, handover_note
          FROM till_sessions`,
     ),
   );
@@ -627,6 +769,7 @@ export async function runBridge(cfg, ctx) {
       reasonsById: byId(reasonRows),
       rounding: settingsRows?.[0]?.rounding_rule ?? "none",
       promotionsStacking: settingsRows?.[0]?.promotions_stacking ?? "highest",
+      businessDayStart: settingsRows?.[0]?.business_day_start ?? "00:00",
     },
     {
       branchMap,

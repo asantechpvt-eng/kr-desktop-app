@@ -1,11 +1,18 @@
 // Sync engine — push (till wins) + pull (cloud wins).
-//   push: backup first, then drain the local outbox in order, ≤50 ops per
+//   push: backup first, then drain the local outbox, ≤50 ops per
 //         POST. Sales -> /api/till/sync, session ops -> /api/till/session-ops.
 //         Ops leave the outbox ONLY on created/duplicate (or ALREADY_PAID).
-//         Phase 0: session_open ops drain FIRST; their verdicts carry
-//         the server session id, and sale ops' local: session ids are
-//         rewritten from that mapping before they drain (the web
-//         till's drain order, mirrored).
+//         Drain is PER LOCAL SESSION, oldest first: session_open ->
+//         that session's sales -> its other session ops (incl. the
+//         close). Session_open verdicts carry the server session
+//         id, and sale ops' local: session ids are rewritten from
+//         that mapping before they drain (the web till's drain
+//         order, mirrored). Per-session grouping is what lets a
+//         multi-day backlog land in ONE run (owner, Nov 30 2026:
+//         data must reach the target whether or not a session is
+//         open there): day 1 opens, sells and closes before day 2
+//         opens, so day 2 is never adopted into day 1's still-open
+//         session (whose sales the server refuses STALE_SESSION).
 //   pull: GET /api/menu/items + GET /api/inventory/stock, apply to the
 //         local store (cloud wins). Sold orders are NEVER touched.
 //   full: bridge -> backup -> push -> pull -> state.json stamp.
@@ -59,13 +66,13 @@ export async function push(cfg, client) {
     return v;
   };
 
-  // --- Phase 0: session_open ops first. A sale's till session must
-  // exist ON THE TARGET under the sync user (NOT_YOUR_SESSION
-  // otherwise), so sessions land before any sale that names them.
-  // Verdicts carry sessionId; the mapping rewrites sale ops'
-  // tillSessionId ("local:<id>") and session ops' sessionId.
-  const sessionOpens = session.filter((q) => q.op.kind === "session_open");
-  const otherSession = session.filter((q) => q.op.kind !== "session_open");
+  // --- Per-local-session drain, oldest session first. A sale's
+  // till session must exist ON THE TARGET under the sync user
+  // (NOT_YOUR_SESSION otherwise), so each session lands before
+  // any sale that names it; its close lands after its sales,
+  // freeing the slot for the NEXT session's open. Verdicts carry
+  // sessionId; the mapping rewrites sale ops' tillSessionId
+  // ("local:<id>") and session ops' sessionId.
   const sessionMap = new Map(); // localSessionId -> server session id
   try {
     const tracking = await readTracking(cfg.paths.syncTracking);
@@ -75,57 +82,116 @@ export async function push(cfg, client) {
       }
     }
   } catch {
-    // No tracking yet — Phase 0 verdicts below still build the map.
+    // No tracking yet — open verdicts below still build the map.
   }
-  for (const batch of chunk(sessionOpens, cfg.batchSize)) {
-    const { results } = await client.pushSessionOps(batch.map((q) => q.op));
-    const byRef = new Map(batch.map((q) => [q.op.clientRef, q.op]));
-    for (const r of results) {
-      const op = byRef.get(r.clientRef);
-      if (op?.localSessionId && r.sessionId) {
-        sessionMap.set(op.localSessionId, r.sessionId);
-      }
-    }
-    tally(batch, results);
-  }
+  const serverToLocal = new Map(
+    [...sessionMap.entries()].map(([local, server]) => [server, local]),
+  );
 
-  // Rewrite local session ids from the mapping. A sale whose
-  // session never landed (its session_open failed or is missing)
-  // WAITS queued — sending it with a "local:" id would hard-fail
-  // parseOfflineOp (tillSessionId must be a UUID) and burn the op.
-  const readySales = [];
+  // Group key: the local session an op belongs to. Ops whose
+  // session id was already rewritten to a server UUID by an
+  // earlier run map back through the tracking; ops with no
+  // session at all (clock/khata/void) drain last, in splitOps
+  // order, exactly as before.
+  const groupKeyOf = (q) => {
+    const op = q.op;
+    const raw =
+      op.kind === "session_open"
+        ? op.localSessionId
+        : (op.tillSessionId ?? op.sessionId);
+    if (typeof raw !== "string" || !raw) return null;
+    if (raw.startsWith("local:")) return raw;
+    return serverToLocal.get(raw) ?? `srv:${raw}`;
+  };
+  const groups = new Map(); // key -> { key, opens, sales, others, sortAt }
+  const ungrouped = { key: null, opens: [], sales: [], others: [] };
+  const bucketFor = (q) => {
+    const key = groupKeyOf(q);
+    if (key === null) return ungrouped;
+    if (!groups.has(key)) groups.set(key, { key, opens: [], sales: [], others: [], sortAt: null });
+    return groups.get(key);
+  };
+  const noteTime = (bucket, iso) => {
+    const t = Date.parse(iso ?? "");
+    if (!Number.isFinite(t)) return;
+    if (bucket.sortAt === null || t < bucket.sortAt) bucket.sortAt = t;
+  };
+  for (const q of session) {
+    const bucket = bucketFor(q);
+    if (q.op.kind === "session_open") {
+      bucket.opens.push(q);
+      noteTime(bucket, q.op.openedAt);
+    } else {
+      bucket.others.push(q);
+      noteTime(bucket, q.op.queuedAt);
+    }
+  }
   for (const q of sales) {
-    const sid = q.op.tillSessionId;
-    if (typeof sid === "string" && sid.startsWith("local:")) {
-      const mapped = sessionMap.get(sid);
+    const bucket = bucketFor(q);
+    bucket.sales.push(q);
+    noteTime(bucket, q.op.soldAt);
+  }
+  const orderedGroups = [...groups.values()].sort(
+    (a, b) => (a.sortAt ?? 0) - (b.sortAt ?? 0),
+  );
+
+  const drainGroup = async (bucket) => {
+    for (const batch of chunk(bucket.opens, cfg.batchSize)) {
+      const { results } = await client.pushSessionOps(batch.map((q) => q.op));
+      const byRef = new Map(batch.map((q) => [q.op.clientRef, q.op]));
+      for (const r of results) {
+        const op = byRef.get(r.clientRef);
+        if (op?.localSessionId && r.sessionId) {
+          sessionMap.set(op.localSessionId, r.sessionId);
+        }
+      }
+      tally(batch, results);
+    }
+    // Rewrite session ids from the mapping. A sale whose session
+    // never landed (its session_open failed or is missing) WAITS
+    // queued — sending it with a "local:" id would hard-fail
+    // parseOfflineOp (tillSessionId must be a UUID) and burn the
+    // op. A sale already carrying a server session id from an
+    // earlier run is NORMALIZED to the session its local session
+    // maps to NOW: if that earlier id was an adopted wrong-day
+    // session (since closed), the fresh session the re-offer just
+    // landed is where the sale belongs — otherwise it would name
+    // the closed adopted session forever (SESSION_CLOSED loop,
+    // proven on staging Nov 30 2026).
+    const mapped = bucket.key ? sessionMap.get(bucket.key) : undefined;
+    const readySales = [];
+    for (const q of bucket.sales) {
+      const sid = q.op.tillSessionId;
       if (mapped) {
-        q.op = { ...q.op, tillSessionId: mapped };
+        if (sid !== mapped) q.op = { ...q.op, tillSessionId: mapped };
         readySales.push(q);
-      } else {
+      } else if (typeof sid === "string" && sid.startsWith("local:")) {
         q.attempts = (q.attempts || 0) + 1;
         q.lastError = "waiting for its till session to land on the server first";
         remaining.push(q);
         notes.push(`sale ${q.op.clientRef} held: session ${sid} not on server yet`);
+      } else {
+        readySales.push(q);
       }
-    } else {
-      readySales.push(q);
     }
-  }
-  for (const q of otherSession) {
-    const sid = q.op.sessionId;
-    if (typeof sid === "string" && sessionMap.has(sid)) {
-      q.op = { ...q.op, sessionId: sessionMap.get(sid) };
+    for (const q of bucket.others) {
+      const sid = q.op.sessionId;
+      if (typeof sid === "string" && sessionMap.has(sid)) {
+        q.op = { ...q.op, sessionId: sessionMap.get(sid) };
+      }
     }
-  }
+    for (const batch of chunk(readySales, cfg.batchSize)) {
+      const { results } = await client.pushSales(batch.map((q) => q.op));
+      tally(batch, results);
+    }
+    for (const batch of chunk(bucket.others, cfg.batchSize)) {
+      const { results } = await client.pushSessionOps(batch.map((q) => q.op));
+      tally(batch, results);
+    }
+  };
 
-  for (const batch of chunk(readySales, cfg.batchSize)) {
-    const { results } = await client.pushSales(batch.map((q) => q.op));
-    tally(batch, results);
-  }
-  for (const batch of chunk(otherSession, cfg.batchSize)) {
-    const { results } = await client.pushSessionOps(batch.map((q) => q.op));
-    tally(batch, results);
-  }
+  for (const bucket of orderedGroups) await drainGroup(bucket);
+  await drainGroup(ungrouped);
   // Preserve original order for whatever stays queued.
   const order = new Map(outbox.ops.map((q, i) => [q.op.clientRef, i]));
   remaining.sort((a, b) => (order.get(a.op.clientRef) ?? 0) - (order.get(b.op.clientRef) ?? 0));

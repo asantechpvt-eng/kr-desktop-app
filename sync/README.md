@@ -19,9 +19,10 @@ The restaurant NEVER depends on the subdomain for daily work.
 Consequences baked into this engine:
 
 - Nothing in the till flow blocks on sync or on the subdomain
-  being reachable — sync is background + non-fatal, and the app
-  stays fully offline until the owner turns sync ON (default OFF,
-  persistent across restarts).
+  being reachable — sync is background + non-fatal. Sync is ON
+  by default with Live (pos.kkrrestaurant.com) as the default
+  target (owner, Nov 30 2026; persistent across restarts, can be
+  turned off or repointed in Server Sync settings).
 - The **push leg (till → subdomain) is the critical direction**,
   because the agent reads records from the subdomain. The
   "last synced" stamp must therefore be accurate: it advances

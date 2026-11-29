@@ -453,6 +453,16 @@ jobs:
           node scripts/patch-tablet-bottom-safe.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-tablet-bottom.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Sync login capture (owner, Nov 30 2026): the login page
+      # hands each successful desktop sign-in to the shell
+      # (capture_sync_login) so Server Sync connects by itself —
+      # Live is the default target, ON by default.
+      - name: Patch POS sync login capture for desktop
+        id: patch_sync_capture
+        run: |
+          node scripts/patch-sync-login-capture.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-sync-capture.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:

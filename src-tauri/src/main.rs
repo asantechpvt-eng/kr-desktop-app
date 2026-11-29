@@ -29,11 +29,11 @@
 // tauri.conf.json), answering tablet discovery probes on the LAN
 // (UDP :47474 — tablets find this till automatically, even after the
 // router changes this PC's IP) plus a 5-second UDP broadcast
-// announcement carrying this till's stable install identity, and —
-// ONLY when the owner
-// turns Server Sync ON (default OFF) — the background sync engine
-// copying records to the ONE subdomain the owner picked (staging
-// first; live only when he selects it). The restaurant never depends
+// announcement carrying this till's stable install identity, and
+// the background Server Sync engine (ON by default, Live the
+// default target — owner, Nov 30 2026; the owner can switch it
+// off or repoint it in Server Sync settings) copying records to
+// the ONE subdomain in the settings. The restaurant never depends
 // on that subdomain: all work happens offline on this PC; the copy
 // exists for the AsanAI agent's record answers + backup.
 
@@ -1503,12 +1503,17 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
 // Server sync (owner, Nov 28): the restaurant runs 100% offline on
 // this PC. Sync only copies records to the chosen subdomain — for
 // the AsanAI agent's record answers and for backup — and pulls
-// master data down. It is DEFAULT OFF, runs in the background when
-// ON (every 5 minutes + a manual "Sync now"), and a failure never
-// blocks the till. The work itself is done by the bundled Node sync
-// engine (resources/sync/sync.mjs, zero npm deps); this shell only
-// stores the settings, spawns it with the right env, and surfaces
-// the last-synced stamp + connection status to the POS.
+// master data down. It runs in the background (every 5 minutes +
+// a manual "Sync now"), and a failure never blocks the till.
+// Owner (Nov 30 2026): Live (pos.kkrrestaurant.com) is the
+// DEFAULT target and sync is ON by default — nobody should have
+// to open Server Sync settings for records to reach live. The
+// login is captured at desktop sign-in (capture_sync_login); the
+// settings card remains for manual control. The work itself is
+// done by the bundled Node sync engine (resources/sync/sync.mjs,
+// zero npm deps); this shell only stores the settings, spawns it
+// with the right env, and surfaces the last-synced stamp +
+// connection status to the POS.
 // ---------------------------------------------------------------------------
 
 const SYNC_STAGING_URL: &str = "https://kkr.asanaipos.com";
@@ -1541,6 +1546,11 @@ struct SyncSettings {
     target: Option<String>,
     email: Option<String>,
     enabled: Option<bool>,
+    /// One-time Live-default migration marker (Nov 30 2026). Once
+    /// true, the saved target/enabled are the owner's own choice
+    /// and are never stomped again.
+    #[serde(rename = "liveDefaultMigrated", default)]
+    live_default_migrated: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1577,6 +1587,40 @@ fn read_sync_credentials(app: &AppHandle) -> SyncCredentials {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
+}
+
+/// One-time migration (owner, Nov 30 2026): Live
+/// (pos.kkrrestaurant.com) is the DEFAULT sync target and sync is
+/// ON by default — nobody should have to open Server Sync
+/// settings for records to reach live. A saved target of
+/// "staging" (or none) becomes "live" + enabled; any other saved
+/// target (incl. live with sync deliberately OFF) is respected.
+/// The marker makes it strictly one-time: save_sync_settings
+/// stamps it too, so a manual choice made later is never stomped.
+fn migrate_sync_defaults(app: &AppHandle) {
+    let settings = read_sync_settings(app);
+    if settings.live_default_migrated.unwrap_or(false) {
+        return;
+    }
+    let saved_target = settings.target.as_deref().unwrap_or("");
+    let (target, enabled) = if saved_target.is_empty() || saved_target == "staging" {
+        ("live".to_string(), true)
+    } else {
+        (saved_target.to_string(), settings.enabled.unwrap_or(false))
+    };
+    let body = serde_json::json!({
+        "target": target.clone(),
+        "email": settings.email.clone().unwrap_or_default(),
+        "enabled": enabled,
+        "liveDefaultMigrated": true,
+    })
+    .to_string();
+    match std::fs::write(sync_settings_path(app), body) {
+        Ok(()) => log(&format!(
+            "Sync defaults migrated: target={target} enabled={enabled} (Live is the default)"
+        )),
+        Err(e) => log(&format!("Sync defaults migration failed (continuing): {e}")),
+    }
 }
 
 fn sync_base_url(target: &str) -> &'static str {
@@ -1624,7 +1668,7 @@ fn local_tenant_id(app: &AppHandle) -> String {
 fn write_sync_config(app: &AppHandle, settings: &SyncSettings) -> Result<PathBuf, String> {
     let dir = sync_dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| format!("sync dir: {e}"))?;
-    let target = settings.target.as_deref().unwrap_or("staging");
+    let target = settings.target.as_deref().unwrap_or("live");
     let cfg = serde_json::json!({
         "baseUrl": sync_base_url(target),
         "tenant": "kkr",
@@ -1679,7 +1723,7 @@ fn run_sync_process(app: &AppHandle, mode: &str) -> Result<String, String> {
 fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String> {
     let settings = read_sync_settings(app);
     let creds = read_sync_credentials(app);
-    let target = settings.target.as_deref().unwrap_or("staging");
+    let target = settings.target.as_deref().unwrap_or("live");
     let email = creds
         .email
         .clone()
@@ -1847,16 +1891,17 @@ fn run_full_sync(app: &AppHandle) {
 }
 
 /// Background auto-sync: first run ~1 minute after the sidecars are
-/// up, then every 5 minutes — only while the owner has sync ON.
-/// Reads the settings fresh each cycle so the toggle takes effect
-/// without a restart. Non-fatal throughout.
+/// up, then every 5 minutes — ON by default (owner, Nov 30 2026);
+/// the settings toggle can still turn it off. Reads the settings
+/// fresh each cycle so the toggle takes effect without a restart.
+/// Non-fatal throughout.
 fn start_auto_sync(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         loop {
             let settings = read_sync_settings(&handle);
-            if settings.enabled.unwrap_or(false) {
+            if settings.enabled.unwrap_or(true) {
                 run_full_sync(&handle);
             }
             std::thread::sleep(Duration::from_secs(300));
@@ -1866,13 +1911,13 @@ fn start_auto_sync(app: &AppHandle) {
 
 fn sync_settings_json(app: &AppHandle) -> String {
     let settings = read_sync_settings(app);
-    let target = settings.target.clone().unwrap_or_else(|| "staging".to_string());
+    let target = settings.target.clone().unwrap_or_else(|| "live".to_string());
     let (status, status_at) = read_sync_status(app);
     serde_json::json!({
         "target": target.clone(),
         "baseUrl": sync_base_url(&target),
         "email": settings.email.clone().unwrap_or_default(),
-        "enabled": settings.enabled.unwrap_or(false),
+        "enabled": settings.enabled.unwrap_or(true),
         "lastSynced": get_last_synced(app.clone()),
         "status": status,
         "statusAt": status_at,
@@ -1905,6 +1950,10 @@ fn save_sync_settings(
         "target": target.clone(),
         "email": email.clone(),
         "enabled": enabled,
+        // A manual save IS the owner's choice — stamp the
+        // migration marker so the one-time Live-default
+        // migration never stomps it later.
+        "liveDefaultMigrated": true,
     })
     .to_string();
     std::fs::write(sync_settings_path(&app), body).map_err(|e| e.to_string())?;
@@ -1959,6 +2008,79 @@ fn run_sync_now(app: AppHandle) -> String {
     let handle = app.clone();
     std::thread::spawn(move || run_full_sync(&handle));
     "started".to_string()
+}
+
+/// Zero-config sync login (owner, Nov 30 2026): the POS login page
+/// hands each successful desktop sign-in to the shell so Server
+/// Sync can connect BY ITSELF — nobody opens sync settings.
+/// Desktop users ARE live users (the local database is the Nov 27
+/// live copy, same password hashes), so the password typed here
+/// is the live password. Safety rules:
+///   - only owner/supervisor/manager/cashier sign-ins are captured
+///     (the roles allowed to use Server Sync) — a waiter/rider
+///     signing in on this PC never becomes the sync identity;
+///   - FILL-ONLY: stored credentials are replaced only when none
+///     are stored or the last sync status is "login_failed"
+///     (known-bad). A working sync identity is never swapped
+///     under a live sync (the target refuses sales on another
+///     user's session — NOT_YOUR_SESSION).
+/// The password is stored exactly like save_sync_settings stores
+/// it (app-data file, never returned to the page, never logged).
+/// Returns "stored" | "kept" | "skipped" | "skipped_role" | "error".
+#[tauri::command]
+fn capture_sync_login(app: AppHandle, email: String, password: String) -> String {
+    let email = email.trim().to_string();
+    if email.is_empty() || password.is_empty() || email.len() > 200 {
+        return "skipped".to_string();
+    }
+    // Role gate against the LOCAL database (the sign-in just
+    // succeeded there, so the user exists). Quotes are escaped;
+    // the value is a login email, never free SQL.
+    let escaped = email.replace('\'', "''");
+    let sql = format!(
+        "SELECT lower(r.name) FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE lower(u.email) = lower('{escaped}') LIMIT 1;"
+    );
+    let role = match psql_query(&app, &pg_database(), &sql) {
+        Ok(r) => r.trim().to_string(),
+        Err(_) => return "error".to_string(),
+    };
+    if !matches!(role.as_str(), "owner" | "supervisor" | "manager" | "cashier") {
+        return "skipped_role".to_string();
+    }
+    let creds = read_sync_credentials(&app);
+    let have = creds
+        .email
+        .as_deref()
+        .map(|e| !e.is_empty())
+        .unwrap_or(false)
+        && creds
+            .password
+            .as_deref()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+    if have && read_sync_status(&app).0 != "login_failed" {
+        return "kept".to_string();
+    }
+    let creds_body =
+        serde_json::json!({ "email": email.clone(), "password": password }).to_string();
+    if std::fs::write(sync_credentials_path(&app), creds_body).is_err() {
+        return "error".to_string();
+    }
+    // Keep the settings email in step for the UI (target/enabled/
+    // migration marker untouched).
+    let settings = read_sync_settings(&app);
+    let body = serde_json::json!({
+        "target": settings.target.clone().unwrap_or_else(|| "live".to_string()),
+        "email": email.clone(),
+        "enabled": settings.enabled.unwrap_or(true),
+        "liveDefaultMigrated": settings.live_default_migrated.unwrap_or(false),
+    })
+    .to_string();
+    let _ = std::fs::write(sync_settings_path(&app), body);
+    log(&format!(
+        "Sync login captured from desktop sign-in ({email}, role {role})"
+    ));
+    "stored".to_string()
 }
 
 /// App version shown in the POS sidebar footer (desktop only).
@@ -2190,7 +2312,7 @@ fn main() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now])
+        .invoke_handler(tauri::generate_handler![get_last_synced, open_sync_status, get_license_status, get_license_info, activate_license, get_app_version, check_update_now, check_update_available, get_till_address, get_sync_settings, save_sync_settings, check_sync_connection, run_sync_now, capture_sync_login])
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
@@ -2320,9 +2442,11 @@ fn main() {
                     }
                 }
                 // Server sync (owner, Nov 28): background loop, first
-                // run ~1 min from now, then every 5 minutes — only
-                // while the owner has sync ON (default OFF). Started
-                // last so it never competes with first-run provisioning.
+                // run ~1 min from now, then every 5 minutes — ON by
+                // default with Live as the target (owner, Nov 30).
+                // Started last so it never competes with first-run
+                // provisioning.
+                migrate_sync_defaults(&handle);
                 start_auto_sync(&handle);
             });
             Ok(())

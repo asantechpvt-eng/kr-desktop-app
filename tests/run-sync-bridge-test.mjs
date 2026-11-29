@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildOpsFromRows, isUuid, mapBranches, recordResults, stableUuid } from "../sync/lib/bridge.mjs";
+import { buildOpsFromRows, businessDayOf, isUuid, mapBranches, recordResults, stableUuid } from "../sync/lib/bridge.mjs";
 import { push } from "../sync/lib/engine.mjs";
 import { writeOutbox } from "../sync/lib/outboxStore.mjs";
 
@@ -282,6 +282,347 @@ check("recordResults: server order + session ids folded into tracking", () => {
   assert.equal(trackingAfter.orders[ORDER_ID].serverOrderId, "srv-order-1");
   assert.equal(trackingAfter.orders[ORDER_ID].serverOrderNumber, 42);
   assert.equal(trackingAfter.sessions[SESSION_ID].serverSessionId, "srv-session-1");
+});
+
+// --- businessDayOf (mirrors POS lib/session-day.ts) ---
+check("businessDayOf: PKT date of (instant - dayStart)", () => {
+  assert.equal(businessDayOf("2026-11-28T10:00:00.000Z", "00:00"), "2026-11-28"); // 15:00 PKT
+  assert.equal(businessDayOf("2026-11-27T20:30:00.000Z", "00:00"), "2026-11-28"); // 01:30 PKT next day
+  assert.equal(businessDayOf("2026-11-27T20:30:00.000Z", "06:00"), "2026-11-27"); // before 06:00 -> previous business day
+  assert.equal(businessDayOf("2026-11-28T02:00:00.000Z", "06:00"), "2026-11-28"); // 07:00 PKT
+  assert.equal(businessDayOf("not-a-date", "00:00"), null);
+  assert.equal(businessDayOf("2026-11-28T10:00:00.000Z", null), "2026-11-28");
+});
+
+// --- session_close emission (owner, Nov 30: data must land whether
+// or not a session is open on the target) ---
+check("bridge: closed local session -> session_close op with blind count; open -> none", () => {
+  const rows = baseRows();
+  rows.sessionsById.set(SESSION_ID, {
+    ...rows.sessionsById.get(SESSION_ID),
+    status: "closed", blind_count_paisa: 498600, expected_paisa: 498600,
+    closed_at: "2026-11-28T16:00:00.000Z", handover_note: "  float short  ",
+  });
+  const { ops, trackingPatch } = buildOpsFromRows(rows, ctx());
+  const kinds = ops.map((o) => o.kind);
+  assert.deepEqual(kinds, ["session_open", "offline_sale", "session_close"]);
+  const close = ops[2];
+  assert.equal(close.sessionId, `local:${SESSION_ID}`);
+  assert.equal(close.branchId, BRANCH_TARGET);
+  assert.equal(close.blindCountPaisa, 498600);
+  assert.equal(close.handoverNote, "float short");
+  assert.deepEqual(close.tillExpenseIds, []);
+  assert.equal(close.newExpense, null);
+  assert.ok(isUuid(close.clientRef));
+  assert.equal(close.clientRef, stableUuid(`session-close:${SESSION_ID}`));
+  assert.equal(trackingPatch.sessions[SESSION_ID].closeClientRef, close.clientRef);
+  // Open session -> no close (baseRows default).
+  const open = buildOpsFromRows(baseRows(), ctx());
+  assert.equal(open.ops.some((o) => o.kind === "session_close"), false);
+});
+
+check("bridge: close uses expected cash when no blind count; closeLanded suppresses re-emit", () => {
+  const rows = baseRows();
+  rows.sessionsById.set(SESSION_ID, {
+    ...rows.sessionsById.get(SESSION_ID),
+    status: "closed", blind_count_paisa: null, expected_paisa: 123450,
+  });
+  const { ops } = buildOpsFromRows(rows, ctx());
+  assert.equal(ops.find((o) => o.kind === "session_close").blindCountPaisa, 123450);
+  // Already landed -> no close, no open, nothing (order unchanged too).
+  const first = buildOpsFromRows(rows, ctx());
+  const tracking = {
+    orders: { [ORDER_ID]: { ...first.trackingPatch.orders[ORDER_ID], serverOrderId: "srv-1" } },
+    sessions: {
+      [SESSION_ID]: {
+        ...first.trackingPatch.sessions[SESSION_ID],
+        serverSessionId: "srv-sess", closeLanded: true,
+      },
+    },
+  };
+  const again = buildOpsFromRows(rows, { ...ctx(), tracking });
+  assert.equal(again.ops.length, 0);
+});
+
+check("bridge: landed session with NO new orders still emits its close", () => {
+  const rows = baseRows();
+  rows.sessionsById.set(SESSION_ID, {
+    ...rows.sessionsById.get(SESSION_ID),
+    status: "closed", blind_count_paisa: 500000, expected_paisa: 500000,
+  });
+  const first = buildOpsFromRows(rows, ctx());
+  const tracking = {
+    orders: { [ORDER_ID]: { ...first.trackingPatch.orders[ORDER_ID], serverOrderId: "srv-1" } },
+    sessions: {
+      [SESSION_ID]: { ...first.trackingPatch.sessions[SESSION_ID], serverSessionId: "srv-sess" },
+    },
+  };
+  const again = buildOpsFromRows(rows, { ...ctx(), tracking });
+  assert.equal(again.ops.length, 1);
+  assert.equal(again.ops[0].kind, "session_close");
+  assert.equal(again.ops[0].sessionId, `local:${SESSION_ID}`);
+});
+
+check("bridge: adopted previous-day session re-offers the open; own-day session does not", () => {
+  const rows = baseRows(); // session opened 2026-11-28T04:00Z = 09:00 PKT Nov 28
+  const first = buildOpsFromRows(rows, ctx());
+  const mkTracking = (serverSessionDay) => ({
+    orders: {},
+    sessions: {
+      [SESSION_ID]: {
+        ...first.trackingPatch.sessions[SESSION_ID],
+        serverSessionId: "srv-adopted", serverSessionDay,
+      },
+    },
+  });
+  // Adopted into Nov 27's session -> re-offer.
+  const reoffer = buildOpsFromRows(rows, { ...ctx(), tracking: mkTracking("2026-11-27") });
+  assert.equal(reoffer.ops.filter((o) => o.kind === "session_open").length, 1);
+  assert.equal(reoffer.trackingPatch.sessions[SESSION_ID].serverSessionId, null);
+  // Landed as its own day -> no re-offer.
+  const own = buildOpsFromRows(rows, { ...ctx(), tracking: mkTracking("2026-11-28") });
+  assert.equal(own.ops.filter((o) => o.kind === "session_open").length, 0);
+  // Day unknown (old tracking) -> no re-offer (previous behaviour).
+  const unknown = buildOpsFromRows(rows, { ...ctx(), tracking: mkTracking(undefined) });
+  assert.equal(unknown.ops.filter((o) => o.kind === "session_open").length, 0);
+});
+
+// --- multi-day grouped drain: day1 open->sale->close BEFORE day2 open ---
+const S1 = "bbbbbbbb-0000-4000-8000-000000000101";
+const S2 = "bbbbbbbb-0000-4000-8000-000000000102";
+const O1 = "cccccccc-0000-4000-8000-000000000103";
+const O2 = "cccccccc-0000-4000-8000-000000000104";
+function twoDayRows() {
+  const mkOrder = (id, sessionId, created) => ({
+    id, client_ref: null, branch_id: BRANCH_LOCAL, till_session_id: sessionId,
+    type: "takeaway", status: "paid", table_id: null, customer_id: null,
+    guests: null, order_context: null, created_at: created,
+    updated_at: created, subtotal_paisa: 2000, discount_total_paisa: 0,
+    service_total_paisa: 0, tax_total_paisa: 0, grand_total_paisa: 2000,
+    round_off_paisa: 0, service_breakdown: [], service_percent_override: null,
+    tax_percent_override: null, delivery_address: null, delivery_phone: null,
+    delivery_fee_paisa: 0, delivery_zone_id: null, discount_name: null,
+    discount_reason_id: null, coupon_id: null, loyalty_points_redeemed: 0,
+  });
+  const mkItem = (orderId) => ({
+    order_id: orderId, item_id: ITEM_ID, deal_id: null, variant_id: null,
+    name_snapshot: "ROTI", variant_name_snapshot: null, qty: 1,
+    unit_price_paisa: 2000, line_discount_paisa: 0, tax_rate_percent: "0",
+    addons: [], is_voided: false, category_id: null, sell_by_weight: false,
+    prices_include_tax: false,
+  });
+  const mkPay = (orderId) => ({
+    order_id: orderId, payment_method_id: null, method_name_snapshot: "Cash",
+    method_type_snapshot: "cash", amount_paisa: 2000, tendered_paisa: 2000,
+  });
+  return {
+    orders: [
+      mkOrder(O1, S1, "2026-11-27T10:00:00.000Z"),
+      mkOrder(O2, S2, "2026-11-28T10:00:00.000Z"),
+    ],
+    itemsByOrder: new Map([[O1, [mkItem(O1)]], [O2, [mkItem(O2)]]]),
+    paymentsByOrder: new Map([[O1, [mkPay(O1)]], [O2, [mkPay(O2)]]]),
+    sessionsById: new Map([
+      [S1, {
+        id: S1, branch_id: BRANCH_LOCAL, opening_float_paisa: 100000,
+        opened_at: "2026-11-27T04:00:00.000Z", status: "closed",
+        client_ref: null, blind_count_paisa: 102000, expected_paisa: 102000,
+      }],
+      [S2, {
+        id: S2, branch_id: BRANCH_LOCAL, opening_float_paisa: 100000,
+        opened_at: "2026-11-28T04:00:00.000Z", status: "open", client_ref: null,
+      }],
+    ]),
+    customersById: new Map(), reasonsById: new Map(),
+    rounding: "none", promotionsStacking: "highest", businessDayStart: "00:00",
+  };
+}
+const twoDayBuilt = buildOpsFromRows(twoDayRows(), ctx());
+const tmp2 = await mkdtemp(path.join(os.tmpdir(), "kkr-bridge-test2-"));
+const outbox2 = path.join(tmp2, "outbox.json");
+const tracking2Path = path.join(tmp2, "tracking.json");
+await writeOutbox(outbox2, {
+  ops: twoDayBuilt.ops.map((op) => ({ op, attempts: 0, lastError: null, failed: false })),
+  lastSyncAt: null,
+});
+await writeTracking(tracking2Path, {
+  orders: twoDayBuilt.trackingPatch.orders,
+  sessions: twoDayBuilt.trackingPatch.sessions,
+});
+const callLog = [];
+const srvSessions = new Map();
+const fakeClient2 = {
+  pushSessionOps: async (ops) => {
+    for (const op of ops) {
+      callLog.push(`${op.kind}:${op.localSessionId ?? op.sessionId}`);
+      if (op.kind === "session_open") srvSessions.set(op.localSessionId, `srv-${op.localSessionId}`);
+    }
+    return {
+      results: ops.map((op) => ({
+        clientRef: op.clientRef, status: "created",
+        ...(op.kind === "session_open"
+          ? { sessionId: srvSessions.get(op.localSessionId), sessionTradingDay: op.openedAt.slice(0, 10) }
+          : {}),
+      })),
+    };
+  },
+  pushSales: async (ops) => {
+    for (const op of ops) callLog.push(`sale:${op.tillSessionId}`);
+    return {
+      results: ops.map((op) => ({
+        clientRef: op.clientRef, status: "created", orderId: "srv-o", orderNumber: 7,
+      })),
+    };
+  },
+};
+const cfg2 = {
+  ...cfg,
+  paths: { ...cfg.paths, outbox: outbox2, syncTracking: tracking2Path },
+};
+const push2 = await push(cfg2, fakeClient2);
+await recordResults(cfg2, push2.results);
+const tracking2After = JSON.parse(await readFile(tracking2Path, "utf8"));
+
+check("grouped drain: day1 open->sale->close completes before day2 open", () => {
+  assert.deepEqual(callLog, [
+    `session_open:local:${S1}`,
+    `sale:srv-local:${S1}`,
+    `session_close:srv-local:${S1}`,
+    `session_open:local:${S2}`,
+    `sale:srv-local:${S2}`,
+  ]);
+  assert.equal(push2.kept, 0);
+  assert.equal(push2.failed, 0);
+});
+
+check("recordResults: serverSessionDay + closeLanded folded", () => {
+  assert.equal(tracking2After.sessions[S1].serverSessionDay, "2026-11-27");
+  assert.equal(tracking2After.sessions[S1].closeLanded, true);
+  assert.equal(tracking2After.sessions[S2].serverSessionDay, "2026-11-28");
+  assert.equal(tracking2After.sessions[S2].closeLanded, undefined);
+});
+
+// --- STALE_SESSION keeps the sale queued; SESSION_ALREADY_CLOSED resolves ---
+const tmp3 = await mkdtemp(path.join(os.tmpdir(), "kkr-bridge-test3-"));
+const outbox3 = path.join(tmp3, "outbox.json");
+const tracking3Path = path.join(tmp3, "tracking.json");
+const staleBuilt = buildOpsFromRows(twoDayRows(), ctx());
+await writeOutbox(outbox3, {
+  ops: staleBuilt.ops.map((op) => ({ op, attempts: 0, lastError: null, failed: false })),
+  lastSyncAt: null,
+});
+await writeTracking(tracking3Path, {
+  orders: staleBuilt.trackingPatch.orders,
+  sessions: staleBuilt.trackingPatch.sessions,
+});
+const fakeClient3 = {
+  pushSessionOps: async (ops) => ({
+    results: ops.map((op) =>
+      op.kind === "session_close"
+        ? { clientRef: op.clientRef, status: "error", code: "SESSION_ALREADY_CLOSED", error: "already closed", retryable: false }
+        : { clientRef: op.clientRef, status: "created", sessionId: `srv-${op.localSessionId}`, sessionTradingDay: "2026-11-27" },
+    ),
+  }),
+  pushSales: async (ops) => ({
+    results: ops.map((op) => ({
+      clientRef: op.clientRef, status: "error", code: "STALE_SESSION",
+      error: "stale session", retryable: false,
+    })),
+  }),
+};
+const cfg3 = {
+  ...cfg,
+  paths: { ...cfg.paths, outbox: outbox3, syncTracking: tracking3Path },
+};
+const push3 = await push(cfg3, fakeClient3);
+await recordResults(cfg3, push3.results);
+const outbox3After = JSON.parse(await readFile(outbox3, "utf8"));
+const tracking3After = JSON.parse(await readFile(tracking3Path, "utf8"));
+
+check("verdicts: STALE_SESSION sale stays queued (not failed); ALREADY_CLOSED close resolves", () => {
+  const kinds = outbox3After.ops.map((q) => q.op.kind);
+  assert.deepEqual(kinds.sort(), ["offline_sale", "offline_sale"]);
+  assert.ok(outbox3After.ops.every((q) => q.failed === false));
+  assert.ok(outbox3After.ops.every((q) => /STALE_SESSION/.test(q.lastError)));
+  assert.equal(push3.failed, 0);
+  assert.equal(tracking3After.sessions[S1].closeLanded, true);
+});
+
+// --- adoption heal: tracked wrong-day session, NO new orders ---
+check("bridge: tracked wrong-day session re-offers even with no orders to build", () => {
+  const rows = baseRows();
+  const first = buildOpsFromRows(rows, ctx());
+  const tracking = {
+    orders: { [ORDER_ID]: { ...first.trackingPatch.orders[ORDER_ID], serverOrderId: "srv-1" } },
+    sessions: {
+      [SESSION_ID]: {
+        ...first.trackingPatch.sessions[SESSION_ID],
+        serverSessionId: "srv-adopted", serverSessionDay: "2026-11-27",
+      },
+    },
+  };
+  // Order unchanged (already pushed) -> no sale built; the open
+  // must STILL re-offer so the already-queued sale can follow.
+  const again = buildOpsFromRows(rows, { ...ctx(), tracking });
+  assert.equal(again.ops.length, 1);
+  assert.equal(again.ops[0].kind, "session_open");
+  assert.equal(again.ops[0].clientRef, first.ops[0].clientRef);
+});
+
+// --- engine: baked adopted id normalized to the fresh session ---
+const tmp4 = await mkdtemp(path.join(os.tmpdir(), "kkr-bridge-test4-"));
+const outbox4 = path.join(tmp4, "outbox.json");
+const tracking4Path = path.join(tmp4, "tracking.json");
+const healBuilt = buildOpsFromRows(baseRows(), ctx());
+const healOpen = healBuilt.ops.find((o) => o.kind === "session_open");
+const healSale = {
+  ...healBuilt.ops.find((o) => o.kind === "offline_sale"),
+  tillSessionId: "srv-adopted", // baked by an earlier run (adoption)
+};
+await writeOutbox(outbox4, {
+  ops: [
+    { op: healOpen, attempts: 0, lastError: null, failed: false },
+    { op: healSale, attempts: 2, lastError: "STALE_SESSION", failed: false },
+  ],
+  lastSyncAt: null,
+});
+await writeTracking(tracking4Path, {
+  orders: healBuilt.trackingPatch.orders,
+  sessions: {
+    [SESSION_ID]: {
+      ...healBuilt.trackingPatch.sessions[SESSION_ID],
+      serverSessionId: "srv-adopted", serverSessionDay: "2026-11-27",
+    },
+  },
+});
+const healSeen = { sales: [] };
+const fakeClient4 = {
+  pushSessionOps: async (ops) => ({
+    results: ops.map((op) => ({
+      clientRef: op.clientRef, status: "created",
+      sessionId: "srv-fresh", sessionTradingDay: "2026-11-28",
+    })),
+  }),
+  pushSales: async (ops) => {
+    healSeen.sales.push(...ops);
+    return {
+      results: ops.map((op) => ({
+        clientRef: op.clientRef, status: "created", orderId: "srv-o", orderNumber: 9,
+      })),
+    };
+  },
+};
+const cfg4 = {
+  ...cfg,
+  paths: { ...cfg.paths, outbox: outbox4, syncTracking: tracking4Path },
+};
+const push4 = await push(cfg4, fakeClient4);
+
+check("engine: sale baked with adopted id follows the fresh session and lands", () => {
+  assert.equal(healSeen.sales.length, 1);
+  assert.equal(healSeen.sales[0].tillSessionId, "srv-fresh");
+  assert.equal(push4.kept, 0);
+  assert.equal(push4.failed, 0);
 });
 
 console.log(results.join("\n"));
