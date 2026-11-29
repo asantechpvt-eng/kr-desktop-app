@@ -735,16 +735,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         /**
-         * Owner, Nov 29: "Remove connection" — unpair this
-         * device. Clears ONLY the saved till connection
-         * (host/port/identity), stops the probe loop targeting
-         * the old till, and returns to first pairing (setup
-         * screen: discovery + QR scan). POS data on the till
-         * PC is untouched; no other app data is wiped. The
-         * keep-alive service only holds locks (no targeting),
-         * so it keeps serving the next pairing.
-         */
-        /**
          * Owner, Nov 29: the visible "Update app" button (POS
          * headers, beside Connect) triggers the update check
          * on demand — manual mode reports either way (dialog
@@ -766,6 +756,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        /**
+         * Owner, Nov 29: "Remove connection" — unpair this
+         * device. Clears ONLY the saved till connection
+         * (host/port/identity) and stops the probe loop
+         * targeting the old till. The loaded POS page is
+         * NEVER navigated away and no setup/login screen is
+         * shown — the POS header flips to the disconnected
+         * state by itself (it reads hasSavedConnection()).
+         * The next app launch starts at first pairing (setup
+         * screen: discovery + QR scan). POS data on the till
+         * PC is untouched; no other app data is wiped. The
+         * keep-alive service only holds locks (no targeting),
+         * so it keeps serving the next pairing.
+         */
         @JavascriptInterface
         fun removeConnection() {
             try {
@@ -774,21 +778,41 @@ class MainActivity : AppCompatActivity() {
                         stopRetryLoop()
                         failCount = 0
                         loadHadError = false
-                        lastUrl = null
                         prefs.edit()
                             .remove(KEY_TILL_HOST)
                             .remove(KEY_TILL_PORT)
                             .remove(KEY_TILL_ID)
                             .apply()
-                        showSetup()
-                        runConnectRound(manual = true)
-                        startRetryLoop()
+                        // Deliberately NO showSetup(), NO
+                        // runConnectRound(), NO reload: the POS
+                        // page stays exactly as it is (owner,
+                        // Nov 29 — Remove must never bounce the
+                        // user to a setup/login screen).
                     } catch (e: Exception) {
                         // Never let a bridge call crash the POS.
                     }
                 }
             } catch (e: Exception) {
                 // ignore
+            }
+        }
+
+        /**
+         * Owner, Nov 29 (connect state logic): does this
+         * device hold a saved (permanent) till connection?
+         * The POS header gates on it — CONNECTED (saved +
+         * reachable) shows "● Connected" + Remove connection;
+         * DISCONNECTED shows Connect only. After Remove
+         * connection this reads false at once, so the header
+         * flips to the disconnected state without any
+         * navigation.
+         */
+        @JavascriptInterface
+        fun hasSavedConnection(): Boolean {
+            return try {
+                !prefs.getString(KEY_TILL_HOST, "").isNullOrEmpty()
+            } catch (e: Exception) {
+                false
             }
         }
     }

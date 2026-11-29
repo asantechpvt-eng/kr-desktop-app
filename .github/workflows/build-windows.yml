@@ -335,6 +335,15 @@ jobs:
           node scripts/patch-mobile-header.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-mobile.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Local Hub removal + connect state logic + cashier-screen
+      # tools (owner, Nov 29 2026). Runs after patch_mobile
+      # (anchors on its output).
+      - name: Patch POS local-hub removal + connect logic for desktop
+        id: patch_localhub
+        run: |
+          node scripts/patch-remove-local-hub.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-localhub.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
@@ -807,6 +816,20 @@ jobs:
                 $connectHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connect" -SimpleMatch -List | Select-Object -First 1
                 if (-not $connectHit) { throw "connect button missing from bundle" }
                 Write-Output "SMOKE CONNECT BUTTON OK"
+                # Local Hub removed + connect state logic (owner,
+                # Nov 29): the connected chip + cashier-screen
+                # tools must be in the bundle; the old two-tap
+                # Remove copy must be gone (one tap removes now).
+                # ("Till se connect" text still exists inside
+                # LocalHubQrPanel, bundled only via the now
+                # unreachable /local-hub route — not asserted.)
+                $connHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connected" -SimpleMatch -List | Select-Object -First 1
+                if (-not $connHit) { throw "connect state logic missing from bundle (data-desktop-connected not found)" }
+                $toolsHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-cashier-tools" -SimpleMatch -List | Select-Object -First 1
+                if (-not $toolsHit) { throw "cashier-screen tools missing from bundle (data-desktop-cashier-tools not found)" }
+                $tapHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Tap again to remove" -SimpleMatch -List | Select-Object -First 1
+                if ($tapHit) { throw "two-tap Remove copy still in bundle (one-tap Remove missing)" }
+                Write-Output "SMOKE LOCAL HUB REMOVED OK"
                 # Mobile header + local wording (owner, Nov 29):
                 # the wrapping phone row and the cashier-screen
                 # tablet QR must be in the bundle; the status
