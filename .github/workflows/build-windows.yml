@@ -740,8 +740,12 @@ jobs:
                 Write-Output "SMOKE PRICE CHANGE OK"
                 # Edited rate persists (audit BUG-1, Nov 29): the
                 # server honours unitPricePaisa for flagged items
-                # — the refusal string lives in till.ts.
-                $rateHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "unitPricePaisa is below the variant adjustment" -SimpleMatch -List | Select-Object -First 1
+                # (valid rate still lands via basePricePaisa). The
+                # punch never-block sweep (1c00828) softened the
+                # below-variant REFUSAL into a warning + menu
+                # price, so assert the warning text in till.ts —
+                # the old refusal string is gone by design.
+                $rateHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "edited rate below the variant adjustment" -SimpleMatch -List | Select-Object -First 1
                 if (-not $rateHit) { throw "edited-rate persistence missing from server bundle" }
                 Write-Output "SMOKE EDITED RATE OK"
                 # Walking Customer dedupe (audit FINDING-2, Nov 29):
