@@ -434,6 +434,25 @@ jobs:
           node scripts/patch-classic-1280-fit.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-1280-fit.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Recent strip open-only (owner, Nov 30 2026): the Recent
+      # strip/bar shows ONLY open orders in Classic, Cards and
+      # the tablet waiter app; the View all / Saved popup keeps
+      # showing everything exactly as before.
+      - name: Patch POS recent open-only for desktop
+        id: patch_recent_open
+        run: |
+          node scripts/patch-recent-open-only.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-recent-open.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Tablet bottom-safe (owner, Nov 30 2026): lift the waiter
+      # View order bar + order-panel bottom clear of the
+      # tablet's own bottom system/gesture bar.
+      - name: Patch POS tablet bottom-safe for desktop
+        id: patch_tablet_bottom
+        run: |
+          node scripts/patch-tablet-bottom-safe.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-tablet-bottom.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
