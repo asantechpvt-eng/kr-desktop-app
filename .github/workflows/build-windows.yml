@@ -313,11 +313,26 @@ jobs:
       # Desktop-only in-account Connect button (owner, Nov 29):
       # after login, section + waiter screens carry a Connect
       # button (tablet bridge KkrTablet.connect, else reload).
-      # Runs LAST.
       - name: Patch POS Connect button for desktop
         id: patch_connect
         run: |
           node scripts/patch-connect-button.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-connect.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Desktop-only mobile header + local-connection wording
+      # (owner, Nov 29, from his phone screenshot): the waiter
+      # restaurant name never stacks letter-by-letter (one line
+      # + ellipsis; row-1 Connect hides on phones, the phone
+      # row wraps and carries its own Connect copy), and the
+      # offline build shows only the LOCAL till connection —
+      # the status pill reads "Connected", never "Live", and
+      # offline/online/server banner wording becomes local
+      # till wording. Runs LAST (anchors on patch_connect's
+      # output).
+      - name: Patch POS mobile header + local wording for desktop
+        id: patch_mobile
+        run: |
+          node scripts/patch-mobile-header.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-mobile.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Cache POS node_modules
@@ -792,6 +807,31 @@ jobs:
                 $connectHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connect" -SimpleMatch -List | Select-Object -First 1
                 if (-not $connectHit) { throw "connect button missing from bundle" }
                 Write-Output "SMOKE CONNECT BUTTON OK"
+                # Mobile header + local wording (owner, Nov 29):
+                # the wrapping phone row and the cashier-screen
+                # tablet QR must be in the bundle; the status
+                # reads Connected; the Live pill label and the
+                # Local-pairing chip copy must be gone.
+                $mobileHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "flex flex-wrap items-center gap-2.5 min-[641px]:hidden" -SimpleMatch -List | Select-Object -First 1
+                if (-not $mobileHit) { throw "mobile header patch missing from bundle (wrapping phone row not found)" }
+                $tillQrHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-till-qr" -SimpleMatch -List | Select-Object -First 1
+                if (-not $tillQrHit) { throw "cashier-screen tablet QR missing from bundle (data-desktop-till-qr not found)" }
+                $connHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "● Connected" -SimpleMatch -List | Select-Object -First 1
+                if (-not $connHit) { throw "local wording patch missing from bundle (Connected pill not found)" }
+                $liveHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "● Live" -SimpleMatch -List | Select-Object -First 1
+                if ($liveHit) { throw "Live pill label still in bundle (no Live chip in the offline build)" }
+                $pairHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "Local · Pair karein" -SimpleMatch -List | Select-Object -First 1
+                if ($pairHit) { throw "Local-pairing chip copy still in bundle (chip removed in the offline build)" }
+                # Connect prompt at point of action (owner, Nov 29):
+                # waiter Send while disconnected shows the Connect
+                # popup; its bridge call must be in the bundle.
+                $promptHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connect-prompt" -SimpleMatch -List | Select-Object -First 1
+                if (-not $promptHit) { throw "waiter connect prompt missing from bundle (data-desktop-connect-prompt not found)" }
+                # Remove connection (owner, Nov 29): the unpair
+                # button beside Connect on waiter + section.
+                $removeHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-remove-connection" -SimpleMatch -List | Select-Object -First 1
+                if (-not $removeHit) { throw "remove-connection button missing from bundle (data-desktop-remove-connection not found)" }
+                Write-Output "SMOKE MOBILE HEADER OK"
                 # Real login against the seeded owner — the exact step that
                 # failed on the owner's PC. 200 or the build fails.
                 $loginBody = '{"email":"owner@kkr.local","password":"KkrOwner123!"}'

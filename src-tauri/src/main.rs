@@ -27,8 +27,10 @@
 // Everything is local: no network call is made by this shell except the
 // localhost health probe, the Tauri updater check (opt-in, see
 // tauri.conf.json), answering tablet discovery probes on the LAN
-// (UDP :47474, reply only — tablets find this till automatically, even
-// after the router changes this PC's IP), and — ONLY when the owner
+// (UDP :47474 — tablets find this till automatically, even after the
+// router changes this PC's IP) plus a 5-second UDP broadcast
+// announcement carrying this till's stable install identity, and —
+// ONLY when the owner
 // turns Server Sync ON (default OFF) — the background sync engine
 // copying records to the ONE subdomain the owner picked (staging
 // first; live only when he selects it). The restaurant never depends
@@ -988,15 +990,48 @@ const DISCOVERY_PROBE: &str = "KKR-TILL-DISCOVER";
 /// permanent connect rhyn"; standing Nov 23 rule: if the router gives
 /// this PC a new IP, the tablet must find the till by itself — no
 /// re-scan, no re-pairing). A tablet broadcasts DISCOVERY_PROBE to
-/// UDP :47474; we reply "KKR-TILL-HERE:<pos_port>" to the sender,
-/// which then connects to http://<this PC's IP>:<pos_port>. Pure std
-/// thread, no child process (so no no_window needed), non-fatal: a
-/// bind failure only means tablets fall back to the saved address.
-/// The thread lives for the process lifetime; process exit ends it.
-/// Note: UDP broadcast does not cross NAT/router boundaries —
-/// same-subnet LAN is the supported case.
-fn start_discovery_responder() {
+/// UDP :47474; we reply "KKR-TILL-HERE:<pos_port>:<install-id>" to
+/// the sender, which then connects to http://<this PC's IP>:<pos_port>.
+/// The install-id is this till's stable identity (owner, Nov 29:
+/// auto-discovery by the till's IDENTITY, not a fixed address) — a
+/// paired tablet only follows replies carrying its own till's id,
+/// so an IP change heals to the SAME till even if another till
+/// answers on the LAN. We also announce the same string by UDP
+/// broadcast every few seconds so tablets can passively learn a
+/// changed address. Pure std threads, no child process (so no
+/// no_window needed), non-fatal: a bind failure only means tablets
+/// fall back to the saved address. The threads live for the process
+/// lifetime; process exit ends them. Note: UDP broadcast does not
+/// cross NAT/router boundaries — same-subnet LAN is the supported
+/// case.
+fn start_discovery_responder(install_id: String) {
     let port = discovery_port();
+    // Periodic broadcast announcement (owner, Nov 29): this till
+    // announces itself on the LAN with its stable identity, so a
+    // tablet whose stored address went stale (router gave this PC
+    // a new IP) can find the same till again with no re-scan.
+    {
+        let announce = format!("KKR-TILL-HERE:{}:{}", pos_port(), install_id);
+        std::thread::spawn(move || {
+            let socket = match std::net::UdpSocket::bind(("0.0.0.0", 0)) {
+                Ok(s) => s,
+                Err(e) => {
+                    log(&format!(
+                        "Discovery announcer could not bind UDP ({e}) — probe replies still work"
+                    ));
+                    return;
+                }
+            };
+            let _ = socket.set_broadcast(true);
+            log(&format!(
+                "Discovery announcer broadcasting on UDP :{port} every 5s — tablets track this till by identity"
+            ));
+            loop {
+                let _ = socket.send_to(announce.as_bytes(), ("255.255.255.255", port));
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+    }
     std::thread::spawn(move || {
         let socket = match std::net::UdpSocket::bind(("0.0.0.0", port)) {
             Ok(s) => s,
@@ -1010,7 +1045,7 @@ fn start_discovery_responder() {
         log(&format!(
             "Discovery responder listening on UDP :{port} — tablets find this till automatically"
         ));
-        let reply = format!("KKR-TILL-HERE:{}", pos_port());
+        let reply = format!("KKR-TILL-HERE:{}:{}", pos_port(), install_id);
         let mut buf = [0u8; 256];
         loop {
             match socket.recv_from(&mut buf) {
@@ -2006,7 +2041,7 @@ fn main() {
                 // sidecars) so a tablet can discover the till even
                 // while first-run provisioning is still running; the
                 // tablet's own retry loop covers the wait for Node.
-                start_discovery_responder();
+                start_discovery_responder(install_id(&handle));
                 if let Err(e) = start_postgres(&handle, &state) {
                     log(&format!("Postgres sidecar failed: {e}"));
                 }

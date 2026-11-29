@@ -171,6 +171,8 @@ node scripts\patch-punch-never-block.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-connect-button.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-mobile-header.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------

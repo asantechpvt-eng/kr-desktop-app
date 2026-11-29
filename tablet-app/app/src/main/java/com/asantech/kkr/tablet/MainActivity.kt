@@ -3,6 +3,8 @@ package com.asantech.kkr.tablet
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.Bundle
 import android.os.Handler
@@ -26,6 +28,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.URL
 
@@ -45,9 +48,13 @@ import java.net.URL
  *
  *  - The till is found by UDP broadcast discovery (probe
  *    "KKR-TILL-DISCOVER" to :47474; the desktop shell answers
- *    "KKR-TILL-HERE:<port>"). First run needs no typing at all when
- *    the till is on the same LAN; the manual address entry stays as
- *    a fallback.
+ *    "KKR-TILL-HERE:<port>:<install-id>" and also announces the
+ *    same string by broadcast every few seconds). The install-id
+ *    is the till's stable identity: once paired, only replies
+ *    carrying OUR till's id are followed, so an IP change heals
+ *    to the same till — never a stranger's. First run needs no
+ *    typing at all when the till is on the same LAN; the manual
+ *    address entry stays as a fallback.
  *  - QR PAIRING (owner, Nov 28): "QR Scan karein" scans the QR the
  *    till PC shows in Settings -> Tablet Connect (its LAN address)
  *    and connects — for when discovery cannot reach (chained
@@ -58,6 +65,14 @@ import java.net.URL
  *    3rd failure — so a changed till IP heals itself. The moment the
  *    till answers, the POS loads by itself; no tap needed. The
  *    manual Retry / Change-address buttons remain as fallbacks.
+ *  - NEVER A DEAD END (owner, Nov 29): on a configured tablet a
+ *    dropped net must not replace the POS with the native
+ *    recovery screen — the WebView stays alive (the POS's own
+ *    offline queue keeps working) and reconnect happens silently
+ *    in the background (retry loop + network-return callback).
+ *    The native screen is only for a truly unconfigured app.
+ *    The POS Connect buttons call KkrTablet.reconnect() for an
+ *    immediate attempt; QR scan is first-pairing only.
  *  - After a mid-session drop, the page the user was on is reloaded
  *    (lastUrl). WebView cookies persist, and the till's AUTH_SECRET
  *    is stable across restarts, so the login survives a PC restart.
@@ -93,6 +108,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Guards against overlapping background probe/discovery rounds. */
     private var roundInFlight = false
+
+    /** Fires the moment a network returns — instant reconnect trigger. */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private val retryTick = object : Runnable {
         override fun run() {
@@ -142,7 +160,18 @@ class MainActivity : AppCompatActivity() {
                 // Only main-page failures matter; sub-resource errors are noise.
                 if (request?.isForMainFrame == true) {
                     loadHadError = true
-                    showError()
+                    // Owner, Nov 29: a CONFIGURED tablet (till saved)
+                    // must NEVER land on the native dead-end screen
+                    // when the net drops — the POS WebView stays
+                    // alive (its own offline queue keeps working)
+                    // and the retry loop heals the connection in
+                    // the background. The native screen remains
+                    // only as a last resort for an app with no
+                    // till saved yet. The saved till is never
+                    // cleared by an error path (QR scan is once).
+                    if (prefs.getString(KEY_TILL_HOST, "").isNullOrEmpty()) {
+                        showError()
+                    }
                     startRetryLoop()
                 }
             }
@@ -162,14 +191,44 @@ class MainActivity : AppCompatActivity() {
         // in-account Connect button calls KkrTablet.connect().
         webView.addJavascriptInterface(TabletBridge(), "KkrTablet")
 
+        // Owner, Nov 29: the moment a network comes back, try to
+        // connect at once — no tap needed (the 1s retry loop is
+        // the backstop). Only acts while a load is broken or a
+        // native screen is up; a healthy POS is left untouched.
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    runOnUiThread {
+                        if (loadHadError ||
+                            errorLayout.visibility == View.VISIBLE ||
+                            setupLayout.visibility == View.VISIBLE
+                        ) {
+                            failCount = 0
+                            runConnectRound(manual = true)
+                            startRetryLoop()
+                        }
+                    }
+                }
+            }
+            networkCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (e: Exception) {
+            // Never let the network callback crash the POS.
+        }
+
         findViewById<Button>(R.id.connect_button).setOnClickListener {
             val raw = hostInput.text.toString()
             val host = normalizeHost(raw)
             if (host.isNotEmpty()) {
                 val port = extractPort(raw)
+                // Explicit (re)pairing by hand: forget the old
+                // till identity — the next discovery round adopts
+                // the new till's id.
                 prefs.edit()
                     .putString(KEY_TILL_HOST, host)
                     .putInt(KEY_TILL_PORT, port)
+                    .remove(KEY_TILL_ID)
                     .apply()
                 stopRetryLoop()
                 loadPos(host, port, restore = false)
@@ -239,6 +298,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopRetryLoop()
+        try {
+            val cb = networkCallback
+            if (cb != null) {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                cm.unregisterNetworkCallback(cb)
+            }
+        } catch (e: Exception) {
+            // ignore
+        }
         super.onDestroy()
     }
 
@@ -270,7 +338,7 @@ class MainActivity : AppCompatActivity() {
         val port = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
         Thread {
             var reachable = false
-            var found: Pair<String, Int>? = null
+            var found: Triple<String, Int, String?>? = null
             if (host.isNotEmpty()) {
                 reachable = probeTill(host, port)
             }
@@ -292,12 +360,46 @@ class MainActivity : AppCompatActivity() {
                     }
                     foundTill != null -> {
                         failCount = 0
-                        prefs.edit()
+                        val editor = prefs.edit()
                             .putString(KEY_TILL_HOST, foundTill.first)
                             .putInt(KEY_TILL_PORT, foundTill.second)
-                            .apply()
+                        // Adopt the till's identity on first pairing
+                        // (later replies must match it — see
+                        // discoverTill).
+                        foundTill.third?.takeIf { it.isNotEmpty() }?.let {
+                            editor.putString(KEY_TILL_ID, it)
+                        }
+                        editor.apply()
                         stopRetryLoop()
-                        loadPos(foundTill.first, foundTill.second, restore = false)
+                        if (host.isNotEmpty() && foundTill.first != host) {
+                            // The till's IP changed (owner, Nov 29:
+                            // permanent connection, no re-scan).
+                            // Cookies are per-host, so carry the
+                            // login over to the new address and
+                            // land back on the page the user was
+                            // on; if the cookie copy does not take,
+                            // the POS simply shows its login page.
+                            migrateCookies(
+                                "http://$host:$port",
+                                "http://${foundTill.first}:${foundTill.second}"
+                            )
+                            val restored = lastUrl?.replaceFirst(
+                                "http://$host:$port",
+                                "http://${foundTill.first}:${foundTill.second}"
+                            )
+                            if (!restored.isNullOrEmpty() && restored != lastUrl) {
+                                loadPosUrl(restored)
+                            } else {
+                                loadPos(foundTill.first, foundTill.second, restore = false)
+                            }
+                        } else if (host.isNotEmpty() && foundTill.first == host) {
+                            // Same till address rediscovered — back
+                            // to the page the user was on, still
+                            // signed in.
+                            loadPos(foundTill.first, foundTill.second, restore = true)
+                        } else {
+                            loadPos(foundTill.first, foundTill.second, restore = false)
+                        }
                     }
                     else -> {
                         failCount++
@@ -326,20 +428,36 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Broadcast the discovery probe on the LAN and wait for a till to
-     * answer "KKR-TILL-HERE:<port>". Returns (ip, port) of the first
-     * till that replies, or null. UDP broadcast does not cross
-     * NAT/router boundaries — same-subnet LAN only.
+     * answer "KKR-TILL-HERE:<port>[:<till-id>]". The till also
+     * announces the same string by broadcast every few seconds, so
+     * the socket binds the discovery port (reuseAddress) to hear
+     * announcements as well as probe replies — an ephemeral port
+     * is the fallback if the bind fails. Identity (owner, Nov 29):
+     * once paired, only replies carrying OUR till's id are followed
+     * — a different till answering on the LAN is ignored, and our
+     * till is found by identity even after the router changes its
+     * IP. A reply without an id (older till build) is still
+     * accepted. Returns (ip, port, tillId?) or null. UDP broadcast
+     * does not cross NAT/router boundaries — same-subnet LAN only.
      */
-    private fun discoverTill(): Pair<String, Int>? {
+    private fun discoverTill(): Triple<String, Int, String?>? {
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         // Many Android devices drop broadcast packets unless a
         // MulticastLock is held — hold one for the discovery round.
         val lock = wifi?.createMulticastLock("kkr-discovery")
         lock?.setReferenceCounted(false)
+        val storedId = prefs.getString(KEY_TILL_ID, "") ?: ""
         var socket: DatagramSocket? = null
         try {
             lock?.acquire()
-            socket = DatagramSocket()
+            socket = try {
+                DatagramSocket(null).apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(DISCOVERY_PORT))
+                }
+            } catch (e: Exception) {
+                DatagramSocket()
+            }
             socket.broadcast = true
             socket.soTimeout = 600
             val probe = DISCOVERY_PROBE.toByteArray(Charsets.UTF_8)
@@ -354,9 +472,15 @@ class MainActivity : AppCompatActivity() {
                     socket.receive(recvPacket)
                     val msg = String(recvPacket.data, 0, recvPacket.length, Charsets.UTF_8).trim()
                     if (msg.startsWith(REPLY_PREFIX)) {
-                        val port = msg.removePrefix(REPLY_PREFIX).trim().toIntOrNull() ?: DEFAULT_PORT
+                        val parts = msg.removePrefix(REPLY_PREFIX).trim().split(":")
+                        val port = parts.getOrNull(0)?.trim()?.toIntOrNull() ?: DEFAULT_PORT
+                        val tillId = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+                        if (storedId.isNotEmpty() && tillId != null && tillId != storedId) {
+                            // Not our till — keep listening for ours.
+                            continue
+                        }
                         val ip = recvPacket.address?.hostAddress
-                        if (!ip.isNullOrEmpty()) return Pair(ip, port)
+                        if (!ip.isNullOrEmpty()) return Triple(ip, port, tillId)
                     }
                 } catch (e: SocketTimeoutException) {
                     // No reply yet — send again (UDP is lossy).
@@ -384,15 +508,41 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------
 
     private fun loadPos(host: String, port: Int, restore: Boolean) {
-        errorLayout.visibility = View.GONE
-        setupLayout.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        loadHadError = false
         // After a mid-session drop, go back to the page the user was
         // on — the login cookie is still valid (the till's
         // AUTH_SECRET never changes), so no re-login is needed.
         val url = if (restore && !lastUrl.isNullOrEmpty()) lastUrl!! else "http://$host:$port/login"
+        loadPosUrl(url)
+    }
+
+    private fun loadPosUrl(url: String) {
+        errorLayout.visibility = View.GONE
+        setupLayout.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        loadHadError = false
         webView.loadUrl(url)
+    }
+
+    /**
+     * Copy cookies from one origin to another (owner, Nov 29): when
+     * the router gives the till PC a new IP, the login cookie lives
+     * under the OLD host — copying it to the new host keeps the
+     * user signed in across the address change. Best-effort: if
+     * anything fails, the POS shows its login page on the new
+     * address (the app has still reconnected by itself).
+     */
+    private fun migrateCookies(fromOrigin: String, toOrigin: String) {
+        try {
+            val cm = CookieManager.getInstance()
+            val cookies = cm.getCookie(fromOrigin) ?: return
+            for (c in cookies.split(";")) {
+                val trimmed = c.trim()
+                if (trimmed.isNotEmpty()) cm.setCookie(toOrigin, trimmed)
+            }
+            cm.flush()
+        } catch (e: Exception) {
+            // Never let cookie migration crash the POS.
+        }
     }
 
     private fun showSetup() {
@@ -471,13 +621,49 @@ class MainActivity : AppCompatActivity() {
             val host = normalizeHost(contents)
             if (host.isNotEmpty()) {
                 val port = extractPort(contents)
+                val prevHost = prefs.getString(KEY_TILL_HOST, "") ?: ""
+                val prevPort = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
+                // Explicit (re)pairing by QR scan: forget the old
+                // till identity — the next discovery round adopts
+                // the new till's id. The host itself is saved
+                // permanently BEFORE anything loads (owner, Nov 29:
+                // a scan must COMPLETE the connection — saved host,
+                // keep-alive running, POS loaded — not just open a
+                // page).
                 prefs.edit()
                     .putString(KEY_TILL_HOST, host)
                     .putInt(KEY_TILL_PORT, port)
+                    .remove(KEY_TILL_ID)
                     .apply()
                 failCount = 0
                 stopRetryLoop()
-                loadPos(host, port, restore = false)
+                when {
+                    prevHost.isNotEmpty() && host == prevHost && port == prevPort -> {
+                        // Same till as before: go straight back to
+                        // the page the user was on — still signed
+                        // in, no login page in between.
+                        loadPos(host, port, restore = true)
+                    }
+                    prevHost.isNotEmpty() -> {
+                        // The till's address changed: carry the
+                        // login cookie to the new host and land
+                        // back on the same page there. If the
+                        // cookie copy does not take, the POS shows
+                        // its login page once — the connection is
+                        // already saved either way.
+                        migrateCookies("http://$prevHost:$prevPort", "http://$host:$port")
+                        val restored = lastUrl?.replaceFirst(
+                            "http://$prevHost:$prevPort",
+                            "http://$host:$port"
+                        )
+                        if (!restored.isNullOrEmpty() && restored != lastUrl) {
+                            loadPosUrl(restored)
+                        } else {
+                            loadPos(host, port, restore = false)
+                        }
+                    }
+                    else -> loadPos(host, port, restore = false)
+                }
                 return
             }
         }
@@ -523,11 +709,75 @@ class MainActivity : AppCompatActivity() {
                 // ignore
             }
         }
+
+        /**
+         * Owner, Nov 29: the Connect button shown at the point
+         * of action (waiter Send while disconnected, till
+         * popup) triggers an IMMEDIATE reconnect attempt —
+         * probe + discovery against the saved till identity.
+         * No QR, no re-scan: the saved till is permanent.
+         */
+        @JavascriptInterface
+        fun reconnect() {
+            try {
+                runOnUiThread {
+                    try {
+                        failCount = 0
+                        runConnectRound(manual = true)
+                        startRetryLoop()
+                    } catch (e: Exception) {
+                        // Never let a bridge call crash the POS.
+                    }
+                }
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
+
+        /**
+         * Owner, Nov 29: "Remove connection" — unpair this
+         * device. Clears ONLY the saved till connection
+         * (host/port/identity), stops the probe loop targeting
+         * the old till, and returns to first pairing (setup
+         * screen: discovery + QR scan). POS data on the till
+         * PC is untouched; no other app data is wiped. The
+         * keep-alive service only holds locks (no targeting),
+         * so it keeps serving the next pairing.
+         */
+        @JavascriptInterface
+        fun removeConnection() {
+            try {
+                runOnUiThread {
+                    try {
+                        stopRetryLoop()
+                        failCount = 0
+                        loadHadError = false
+                        lastUrl = null
+                        prefs.edit()
+                            .remove(KEY_TILL_HOST)
+                            .remove(KEY_TILL_PORT)
+                            .remove(KEY_TILL_ID)
+                            .apply()
+                        showSetup()
+                        runConnectRound(manual = true)
+                        startRetryLoop()
+                    } catch (e: Exception) {
+                        // Never let a bridge call crash the POS.
+                    }
+                }
+            } catch (e: Exception) {
+                // ignore
+            }
+        }
     }
 
     companion object {
         private const val KEY_TILL_HOST = "till_host"
         private const val KEY_TILL_PORT = "till_port"
+        // The till's stable identity (its install id, owner Nov 29):
+        // discovery only follows replies carrying THIS id, so an IP
+        // change heals to the same till — never a stranger's till.
+        private const val KEY_TILL_ID = "till_id"
         private const val DEFAULT_PORT = 3000
         // Owner, Nov 28: "signal aty e foran 1 second m connect" —
         // probe every second (rounds never overlap: roundInFlight).
