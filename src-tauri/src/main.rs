@@ -828,6 +828,24 @@ fn provisioned_marker(app: &AppHandle) -> bool {
     data_dir(app).join("provisioned.ok").exists()
 }
 
+/// True if a previous never-provisioned self-heal already backed a
+/// cluster up (postgres-data.bak-<secs>) — the reset is one-shot.
+fn stale_cluster_backup_exists(app: &AppHandle) -> bool {
+    let dir = data_dir(app);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("postgres-data.bak-")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Self-heal for a cluster left behind by a broken earlier version
 /// (e.g. 0.1.0 initialised Postgres without the app-managed password,
 /// so every later version fails auth forever). Only called when
@@ -2213,19 +2231,28 @@ fn main() {
                 if let Err(e) = provision_database(&handle) {
                     provision_ok = false;
                     log(&format!("Database provisioning failed: {e}"));
-                    // Stale-cluster self-heal: auth failure + never
-                    // provisioned here → the cluster predates the
-                    // app-managed password. Back it up and re-init once.
-                    if e.contains("password authentication failed") && !provisioned_marker(&handle) {
-                        log("Auth failed on a never-provisioned cluster — resetting it (backup kept)");
+                    // Never-provisioned self-heal: this install has
+                    // NEVER completed setup (no marker), so its cluster
+                    // cannot hold business data — the POS is unusable
+                    // until the seed lands. Whatever went wrong (stale
+                    // cluster from an old version, auth mismatch, or a
+                    // half-applied first run from before migrations
+                    // became atomic), back the cluster up and provision
+                    // once from a clean initdb. Guarded to ONE reset:
+                    // if a previous reset's backup already exists, the
+                    // fresh cluster had its chance and the failure is
+                    // not cluster staleness — retrying the rename every
+                    // launch would just fill the disk with backups.
+                    if !provisioned_marker(&handle) && !stale_cluster_backup_exists(&handle) {
+                        log("Provisioning failed on a never-provisioned install — resetting cluster once (backup kept)");
                         match reset_stale_cluster(&handle, &state)
                             .and_then(|_| provision_database(&handle))
                         {
                             Ok(()) => {
                                 provision_ok = true;
-                                log("Stale-cluster reset succeeded — database provisioned")
+                                log("Cluster reset succeeded — database provisioned")
                             }
-                            Err(e2) => log(&format!("Stale-cluster reset failed: {e2}")),
+                            Err(e2) => log(&format!("Cluster reset failed: {e2}")),
                         }
                     }
                 }
