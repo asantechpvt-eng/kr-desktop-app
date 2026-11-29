@@ -298,6 +298,18 @@ jobs:
           node scripts/patch-mismatch-never-block.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-mismatch.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Desktop-only punch never-block (owner HARD
+      # requirement, Nov 29): EVERY blocking error/popup on
+      # the punching path is removed — sessions auto-open,
+      # discounts drop or carry as fixed, lines skip/clamp,
+      # duplicates are advisory, payments land partial,
+      # offline landings never refuse. Punching never stops.
+      - name: Patch POS punch never-block for desktop
+        id: patch_punch
+        run: |
+          node scripts/patch-punch-never-block.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-punch.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       # Desktop-only in-account Connect button (owner, Nov 29):
       # after login, section + waiter screens carry a Connect
       # button (tablet bridge KkrTablet.connect, else reload).
@@ -763,6 +775,14 @@ jobs:
                 $mismatchHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "DESKTOP_MISMATCH_NEVER_BLOCK" -SimpleMatch -List | Select-Object -First 1
                 if (-not $mismatchHit) { throw "mismatch never-block missing from server bundle" }
                 Write-Output "SMOKE MISMATCH NEVER BLOCK OK"
+                # Punch never-block (owner, Nov 29): the server
+                # log marker must be in the server bundle (no
+                # blocking error/popup anywhere on the punch
+                # path — sessions auto-open, discounts drop,
+                # payments land partial).
+                $punchHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\server" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "DESKTOP_PUNCH_NEVER_BLOCK" -SimpleMatch -List | Select-Object -First 1
+                if (-not $punchHit) { throw "punch never-block missing from server bundle" }
+                Write-Output "SMOKE PUNCH NEVER BLOCK OK"
                 # Connect button (owner, Nov 29): the in-account
                 # Connect button must be in the client bundle.
                 $connectHit = Get-ChildItem "$pkg\pos-server\apps\app\.next\static" -Recurse -Filter *.js -ErrorAction SilentlyContinue | Select-String -Pattern "data-desktop-connect" -SimpleMatch -List | Select-Object -First 1
@@ -889,7 +909,7 @@ jobs:
             echo "ref: ${{ github.ref }}"
             echo "run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo "at: $(date -u '+%Y-%m-%d %H:%M:%S +00:00')"
-            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} patch_sameorder=${{ steps.patch_sameorder.outcome }} patch_mismatch=${{ steps.patch_mismatch.outcome }} patch_connect=${{ steps.patch_connect.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
+            echo "steps: checkout=${{ steps.checkout.outcome }} rust=${{ steps.rust.outcome }} node=${{ steps.node.outcome }} tauri_cli=${{ steps.tauri_cli.outcome }} clone_pos=${{ steps.clone_pos.outcome }} patch_realtime=${{ steps.patch_realtime.outcome }} patch_version=${{ steps.patch_version.outcome }} patch_license=${{ steps.patch_license.outcome }} patch_qr=${{ steps.patch_qr.outcome }} patch_sync=${{ steps.patch_sync.outcome }} patch_radius=${{ steps.patch_radius.outcome }} patch_ui=${{ steps.patch_ui.outcome }} patch_resize=${{ steps.patch_resize.outcome }} patch_popup=${{ steps.patch_popup.outcome }} patch_demand=${{ steps.patch_demand.outcome }} patch_demand_auto=${{ steps.patch_demand_auto.outcome }} patch_reset=${{ steps.patch_reset.outcome }} patch_design2=${{ steps.patch_design2.outcome }} patch_date=${{ steps.patch_date.outcome }} patch_cancel=${{ steps.patch_cancel.outcome }} patch_entry=${{ steps.patch_entry.outcome }} patch_price=${{ steps.patch_price.outcome }} patch_sameorder=${{ steps.patch_sameorder.outcome }} patch_mismatch=${{ steps.patch_mismatch.outcome }} patch_punch=${{ steps.patch_punch.outcome }} patch_connect=${{ steps.patch_connect.outcome }} pos_build=${{ steps.pos_build.outcome }} tauri_build=${{ steps.tauri_build.outcome }} stage=${{ steps.stage.outcome }} nsis_install=${{ steps.nsis_install.outcome }} nsis=${{ steps.nsis.outcome }} smoke=${{ steps.smoke.outcome }} upload=${{ steps.upload.outcome }} sign=${{ steps.sign.outcome }} publish_update=${{ steps.publish_update.outcome }}"
             if [ "${{ job.status }}" != "success" ]; then
               # The pos-build tail is mostly Turbopack warnings — the
               # real error (e.g. a TS error) scrolls past it. Surface
