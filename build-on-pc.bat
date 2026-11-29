@@ -193,6 +193,8 @@ node scripts\patch-header-tools.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-connected-status.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-classic-1280-fit.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------
