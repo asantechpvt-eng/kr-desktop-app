@@ -416,6 +416,15 @@ jobs:
           node scripts/patch-header-tools.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-header-tools.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Connected status truth + centered popups + no queued
+      # wording (owner, Nov 29 2026): HTTP-truth Connected gate,
+      # portal dialogs with tap-outside close, order wording.
+      - name: Patch POS connected status for desktop
+        id: patch_connected_status
+        run: |
+          node scripts/patch-connected-status.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-connected-status.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
