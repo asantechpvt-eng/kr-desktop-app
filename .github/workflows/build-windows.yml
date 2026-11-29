@@ -26,7 +26,7 @@ name: Build Windows installer
 # live ship: re-read DEPLOYED_REF on the VPS and update POS_REF here
 # AND in build-on-pc.bat.
 env:
-  POS_REF: 12e19a06fcc4b763e1fa1f7b8be80cab10f03d63
+  POS_REF: 275d6c6d629718ac89d22f2e64537afea700f514
 
 on:
   workflow_dispatch:
