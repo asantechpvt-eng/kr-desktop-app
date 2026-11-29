@@ -15,8 +15,13 @@
 //      (retail pattern); preview needs neither.
 //   2. GET/POST /api/desktop/month-closing — month list with
 //      summaries (stored for closed months, live-computed for
-//      open ones) + close a past month. Owner role only
-//      (unchanged by the Nov 30 roles widening).
+//      open ones) + close a past month. Roles:
+//      MONTH_CLOSING_ROLES (owner order, Nov 30 2026 ~04:48 —
+//      "month closing manager k pas b ho cashier k pas b ho" —
+//      the manager AND the cashier must also have Month
+//      Closing). Closing a month additionally needs the
+//      acting user's OWN PIN (mirrors Data Reset: the list is
+//      read-only, the close is the write).
 //   3. GET/POST /api/desktop/backup — Backup + Import (owner,
 //      Nov 29 2026): full pg_dump backups + per-month SQL
 //      exports of the transactional rows, a backup list, and
@@ -31,16 +36,17 @@
 //      DesktopMonthClosingCard (render nothing in a normal
 //      browser — window.__TAURI__ exists only in the shell).
 //      The reset + backup cards show for DATA_RESET_ROLES;
-//      the month-closing card stays owner-only.
-//   5. lib/desktop-data-reset-roles.ts — the one shared
-//      DATA_RESET_ROLES constant every gate above uses, so
-//      card visibility, preview, reset, backup list and
-//      restore can never disagree (retail pattern).
+//      the month-closing card shows for MONTH_CLOSING_ROLES.
+//   5. lib/desktop-data-reset-roles.ts — the shared
+//      DATA_RESET_ROLES + MONTH_CLOSING_ROLES constants every
+//      gate above uses, so card visibility, preview, reset,
+//      backup list, restore, month list and month close can
+//      never disagree (retail pattern).
 //   6. /data-reset page + sidebar entry (owner order, Nov 30
 //      2026): the cashier cannot open full Settings, so the
-//      reset + backup cards also live on their own page —
-//      the /printers pattern. Owner + manager reach the same
-//      cards in Settings as before.
+//      reset + backup + month-closing cards also live on
+//      their own page — the /printers pattern. Owner +
+//      manager reach the same cards in Settings as before.
 //
 // Closed-month lock: a day/range reset overlapping a closed
 // month is REFUSED; an "Everything" reset wipes everything
@@ -80,8 +86,13 @@ const ROLES_LIB = `// Desktop Data Reset roles (owner order, Nov 30 2026: "manag
 // visibility, POST /api/desktop/data-reset (preview + reset),
 // GET /api/desktop/backup (list), POST /api/desktop/backup
 // (create + restore), and the /data-reset page — so the gates
-// can never disagree (the retail pattern). Month Closing keeps
-// its own owner-only gate and does NOT use this list.
+// can never disagree (the retail pattern).
+//
+// Month Closing (owner order, Nov 30 2026 ~04:48: "month
+// closing manager k pas b ho cashier k pas b ho") has its own
+// MONTH_CLOSING_ROLES list below — currently the same four
+// roles, kept as a separate constant so the two capabilities
+// can diverge later without touching every gate.
 //
 // "manager" is the KKR manager's actual DB role (Maroof Saab);
 // "supervisor" is kept alongside it (the retail manager's DB
@@ -97,6 +108,13 @@ export const DATA_RESET_ROLES = [
   "manager",
   "cashier",
 ] as const;
+
+export const MONTH_CLOSING_ROLES = [
+  "owner",
+  "supervisor",
+  "manager",
+  "cashier",
+] as const;
 `;
 
 const DATA_RESET_PAGE = `import { redirect } from "next/navigation";
@@ -105,6 +123,7 @@ import { sessionRole } from "@/lib/api";
 import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 import DesktopDataResetCard from "../settings/DesktopDataResetCard";
 import DesktopBackupCard from "../settings/DesktopBackupCard";
+import DesktopMonthClosingCard from "../settings/DesktopMonthClosingCard";
 
 export const dynamic = "force-dynamic";
 
@@ -114,9 +133,12 @@ export const dynamic = "force-dynamic";
 // narrow page for a narrow capability, no full Settings
 // access). Owner + manager reach the same cards in Settings.
 // The cards render nothing outside the desktop shell, and the
-// APIs enforce the same role gate. Injected at build time by
-// scripts/patch-data-reset.mjs (kr-desktop-app repo). Live
-// never carries this page.
+// APIs enforce the same role gate. Month Closing joins this
+// page too (owner order, Nov 30 2026 ~04:48 — the manager AND
+// the cashier must also have Month Closing, and the cashier
+// reaches it here; its API enforces MONTH_CLOSING_ROLES).
+// Injected at build time by scripts/patch-data-reset.mjs
+// (kr-desktop-app repo). Live never carries this page.
 
 export default async function DataResetPage() {
   const session = await requireAdminSession();
@@ -136,6 +158,7 @@ export default async function DataResetPage() {
       </div>
       <DesktopDataResetCard role={role} />
       <DesktopBackupCard role={role} />
+      <DesktopMonthClosingCard role={role} />
     </main>
   );
 }
@@ -711,6 +734,8 @@ import {
   requireSession,
   unauthorized,
 } from "@/lib/api";
+import { verifyOwnPin } from "@/lib/pin";
+import { MONTH_CLOSING_ROLES } from "@/lib/desktop-data-reset-roles";
 
 export const dynamic = "force-dynamic";
 
@@ -719,9 +744,14 @@ export const dynamic = "force-dynamic";
 // must respect. GET lists every month that has data (newest
 // first) with its summary — closed months show the summary
 // frozen at close time, open months show live numbers. POST
-// { month: "YYYY-MM" } closes a past month. Owner role only.
-// Injected at build time by scripts/patch-data-reset.mjs
-// (kr-desktop-app repo). Live never carries this route.
+// { month: "YYYY-MM", pin } closes a past month.
+// MONTH_CLOSING_ROLES only (owner + supervisor + manager +
+// cashier — owner order, Nov 30 2026 ~04:48); closing a month
+// additionally needs the acting user's OWN PIN (verifyOwnPin
+// — no other person's PIN verifies), mirroring Data Reset
+// (the list is read-only and needs no PIN). Injected at build
+// time by scripts/patch-data-reset.mjs (kr-desktop-app repo).
+// Live never carries this route.
 
 const TZ = "Asia/Karachi";
 const MONTH_RE = /^\\d{4}-\\d{2}$/;
@@ -912,7 +942,7 @@ async function computeMonthSummary(
 export async function GET() {
   const session = await requireSession();
   if (!session) return unauthorized();
-  const denied = await requireRole(session, ["owner"]);
+  const denied = await requireRole(session, [...MONTH_CLOSING_ROLES]);
   if (denied) return denied;
 
   const out = await withTenant(session.tenantId, async (client) => {
@@ -958,13 +988,27 @@ export async function GET() {
 export async function POST(req: Request) {
   const session = await requireSession();
   if (!session) return unauthorized();
-  const denied = await requireRole(session, ["owner"]);
+  const denied = await requireRole(session, [...MONTH_CLOSING_ROLES]);
   if (denied) return denied;
 
   const body = await readJson(req);
   if (!body) return badRequest("Invalid JSON body");
   const month = typeof body.month === "string" ? body.month : "";
   if (!MONTH_RE.test(month)) return badRequest("month must be YYYY-MM");
+  if (typeof body.pin !== "string" || !/^\\d{4,6}$/.test(body.pin)) {
+    return badRequest("Enter your PIN to close the month");
+  }
+
+  // Closing a month needs the acting user's OWN PIN (owner
+  // order, Nov 30 2026 — mirrors Data Reset). Checked before
+  // anything else runs; a wrong PIN changes nothing.
+  const approver = await withTenant(session.tenantId, (client) =>
+    verifyOwnPin(client, session.userId, body.pin as string),
+  );
+  if (!approver) {
+    return NextResponse.json({ error: "Incorrect PIN" }, { status: 401 });
+  }
+
   if (month >= currentKarachiMonth()) {
     return badRequest("The current month cannot be closed yet");
   }
@@ -1443,11 +1487,14 @@ const MONTH_CARD = `"use client";
 // in Settings — every month that has data, newest first, with
 // its summary (orders, sales, payments by method, expenses,
 // stock, khata opening/closing). Closing a month freezes its
-// summary and protects it from Data Reset. Owner role only;
-// renders nothing in a normal browser. Injected at build time
+// summary and protects it from Data Reset. MONTH_CLOSING_ROLES
+// only (owner order, Nov 30 2026 ~04:48 — manager + cashier
+// too); closing a month needs the acting user's own PIN.
+// Renders nothing in a normal browser. Injected at build time
 // by scripts/patch-data-reset.mjs (kr-desktop-app repo).
 
 import { useCallback, useEffect, useState } from "react";
+import { MONTH_CLOSING_ROLES } from "@/lib/desktop-data-reset-roles";
 
 interface MonthSummary {
   orders_count?: number;
@@ -1491,6 +1538,7 @@ export default function DesktopMonthClosingCard({
   const [months, setMonths] = useState<MonthEntry[] | null>(null);
   const [currentMonth, setCurrentMonth] = useState("");
   const [confirming, setConfirming] = useState("");
+  const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -1517,10 +1565,22 @@ export default function DesktopMonthClosingCard({
       (window as unknown as { __TAURI__?: unknown }).__TAURI__,
     );
     setIsDesktop(desktop);
-    if (desktop && role === "owner") void load();
+    if (
+      desktop &&
+      role !== null &&
+      (MONTH_CLOSING_ROLES as readonly string[]).includes(role)
+    ) {
+      void load();
+    }
   }, [load, role]);
 
-  if (!isDesktop || role !== "owner") return null;
+  if (
+    !isDesktop ||
+    role === null ||
+    !(MONTH_CLOSING_ROLES as readonly string[]).includes(role)
+  ) {
+    return null;
+  }
 
   const close = async (month: string) => {
     if (busy) return;
@@ -1530,7 +1590,7 @@ export default function DesktopMonthClosingCard({
       const res = await fetch("/api/desktop/month-closing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ month }),
+        body: JSON.stringify({ month, pin }),
       });
       const data = (await res.json().catch(() => ({}))) as Record<
         string,
@@ -1546,6 +1606,7 @@ export default function DesktopMonthClosingCard({
       setMsg("Could not reach the till server. Please try again.");
     } finally {
       setBusy(false);
+      setPin("");
     }
   };
 
@@ -1604,17 +1665,30 @@ export default function DesktopMonthClosingCard({
                     </span>
                   ) : confirming === m.month ? (
                     <span className="flex items-center gap-2">
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        value={pin}
+                        onChange={(e) => setPin(e.target.value)}
+                        placeholder="Your PIN"
+                        autoComplete="off"
+                        aria-label="Your PIN"
+                        className="w-24 rounded-lg border border-line bg-panel px-2 py-1.5 text-xs font-semibold text-ink outline-none"
+                      />
                       <button
                         type="button"
                         onClick={() => void close(m.month)}
-                        disabled={busy}
+                        disabled={busy || !/^\\d{4,6}$/.test(pin)}
                         className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-red-500 disabled:opacity-50"
                       >
                         Confirm close
                       </button>
                       <button
                         type="button"
-                        onClick={() => setConfirming("")}
+                        onClick={() => {
+                          setConfirming("");
+                          setPin("");
+                        }}
                         disabled={busy}
                         className="rounded-lg border border-line px-3 py-1.5 text-xs font-bold text-ink transition hover:bg-raised disabled:opacity-50"
                       >
@@ -2748,13 +2822,26 @@ const backupCardDone = fileDone(backupCardFile, "desktop-backup");
 // get Data Reset too, behind type-RESET + own PIN. Files from
 // the older version of this script are ours — overwrite them
 // with the widened versions when the currency markers are
-// missing. Month closing files are NOT part of this widening.
+// missing.
+// Month Closing widening (owner order, Nov 30 2026 ~04:48):
+// manager + cashier get Month Closing too, behind own PIN on
+// the close. Same overwrite-when-stale pattern: the widened
+// month route/card/lib/page carry MONTH_CLOSING_ROLES (the
+// page: the DesktopMonthClosingCard import) as the currency
+// marker.
 const rolesLibDone = fileDone(rolesLibFile, "DATA_RESET_ROLES");
+const rolesLibCurrent = fileDone(rolesLibFile, "MONTH_CLOSING_ROLES");
 const dataResetPageDone = fileDone(dataResetPageFile, "DataResetPage");
+const dataResetPageCurrent = fileDone(
+  dataResetPageFile,
+  "DesktopMonthClosingCard",
+);
 const resetRouteCurrent = fileDone(resetRouteFile, "verifyOwnPin");
 const backupRouteCurrent = fileDone(backupRouteFile, "verifyOwnPin");
 const resetCardRolesCurrent = fileDone(resetCardFile, "Type RESET to confirm");
 const backupCardCurrent = fileDone(backupCardFile, "restorePin");
+const monthRouteCurrent = fileDone(monthRouteFile, "MONTH_CLOSING_ROLES");
+const monthCardCurrent = fileDone(monthCardFile, "MONTH_CLOSING_ROLES");
 const appShellDone = appShell.includes('"/data-reset"');
 
 if (
@@ -2763,16 +2850,20 @@ if (
   resetRouteDone &&
   resetRouteCurrent &&
   monthRouteDone &&
+  monthRouteCurrent &&
   resetCardDone &&
   resetCardCurrent &&
   resetCardRolesCurrent &&
   monthCardDone &&
+  monthCardCurrent &&
   backupRouteDone &&
   backupRouteCurrent &&
   backupCardDone &&
   backupCardCurrent &&
   rolesLibDone &&
+  rolesLibCurrent &&
   dataResetPageDone &&
+  dataResetPageCurrent &&
   appShellDone
 ) {
   console.log("Data reset + month closing + backup patches already present — skipped.");
@@ -2865,7 +2956,7 @@ if (!settingsDone) {
   writeFileSync(settingsFile, settings);
   console.log("Backup card wired into Settings page.");
 }
-if (!rolesLibDone) {
+if (!rolesLibDone || !rolesLibCurrent) {
   mkdirSync(dirname(rolesLibFile), { recursive: true });
   writeFileSync(rolesLibFile, ROLES_LIB);
   console.log("Data reset roles lib written.");
@@ -2875,7 +2966,7 @@ if (!resetRouteDone || !resetRouteCurrent) {
   writeFileSync(resetRouteFile, RESET_ROUTE);
   console.log("Data reset API route written.");
 }
-if (!monthRouteDone) {
+if (!monthRouteDone || !monthRouteCurrent) {
   mkdirSync(dirname(monthRouteFile), { recursive: true });
   writeFileSync(monthRouteFile, MONTH_ROUTE);
   console.log("Month closing API route written.");
@@ -2889,7 +2980,7 @@ if (!resetCardDone || !resetCardCurrent || !resetCardRolesCurrent) {
   writeFileSync(resetCardFile, RESET_CARD);
   console.log("DesktopDataResetCard.tsx written.");
 }
-if (!monthCardDone) {
+if (!monthCardDone || !monthCardCurrent) {
   writeFileSync(monthCardFile, MONTH_CARD);
   console.log("DesktopMonthClosingCard.tsx written.");
 }
@@ -2897,7 +2988,7 @@ if (!backupCardDone || !backupCardCurrent) {
   writeFileSync(backupCardFile, BACKUP_CARD);
   console.log("DesktopBackupCard.tsx written.");
 }
-if (!dataResetPageDone) {
+if (!dataResetPageDone || !dataResetPageCurrent) {
   mkdirSync(dirname(dataResetPageFile), { recursive: true });
   writeFileSync(dataResetPageFile, DATA_RESET_PAGE);
   console.log("Data reset page written.");
