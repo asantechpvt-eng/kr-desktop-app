@@ -154,12 +154,17 @@ fn pos_port() -> u16 {
         .unwrap_or(3000)
 }
 
-/// Port the bundled Postgres listens on.
+/// Port the bundled Postgres listens on. Deliberately NOT the standard
+/// 5432: a second PC may already run its own Postgres there, and a
+/// foreign server on 5432 makes every psql call fail auth — the app
+/// then starts with no database and nobody can log in (owner, Nov 29:
+/// fresh install on a second PC, owner + manager login both dead).
+/// 55432 matches the CI smoke test. Env KKR_PG_PORT still overrides.
 fn pg_port() -> u16 {
     std::env::var("KKR_PG_PORT")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(5432)
+        .unwrap_or(55432)
 }
 
 /// Port the realtime (Socket.IO) sidecar listens on. The POS UI derives
@@ -467,30 +472,50 @@ fn start_postgres(app: &AppHandle, state: &State<AppState>) -> Result<(), String
     }
 
     let port = pg_port();
-    let mut cmd = Command::new(&pg_ctl);
-    let status = no_window(&mut cmd)
-        .args([
-            "start",
-            "-D",
-            &data_dir.to_string_lossy(),
-            "-l",
-            &log_file.to_string_lossy(),
-            "-o",
-            &format!("-p {port} -c listen_addresses=127.0.0.1"),
-            "-w",
-            "-t",
-            "30",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("pg_ctl start spawn: {e}"))?;
+    let start_pg = || -> Result<std::process::ExitStatus, String> {
+        let mut cmd = Command::new(&pg_ctl);
+        no_window(&mut cmd)
+            .args([
+                "start",
+                "-D",
+                &data_dir.to_string_lossy(),
+                "-l",
+                &log_file.to_string_lossy(),
+                "-o",
+                &format!("-p {port} -c listen_addresses=127.0.0.1"),
+                "-w",
+                "-t",
+                "30",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("pg_ctl start spawn: {e}"))
+    };
+    let status = start_pg()?;
     if !status.success() {
-        // Usually "already running" (previous session did not stop cleanly)
-        // — pg_ctl start exits non-zero but the server may already be up.
-        // The Node health check below is the real verdict; do not abort here.
-        log("pg_ctl start exited non-zero (may already be running) — continuing to health check");
+        // A postmaster left over from a crashed app instance holds the
+        // data dir (and may listen on a different port than pg_port()
+        // now returns — e.g. after the 5432→55432 default change).
+        // Stop it and start fresh; single-instance means no other app
+        // copy can be using this cluster.
+        log("pg_ctl start exited non-zero — stopping any leftover postmaster and retrying");
+        let mut stop_cmd = Command::new(&pg_ctl);
+        let _ = no_window(&mut stop_cmd)
+            .args(["stop", "-D", &data_dir.to_string_lossy(), "-m", "fast", "-t", "10"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let status2 = start_pg()?;
+        if !status2.success() {
+            // Still failing — the Node health check below is the real
+            // verdict; do not abort here.
+            log("pg_ctl start still failing after stop+retry — continuing to health check");
+        } else {
+            log(&format!("Postgres started on 127.0.0.1:{port} (after stop+retry)"));
+        }
     } else {
         log(&format!("Postgres started on 127.0.0.1:{port}"));
     }
@@ -599,13 +624,22 @@ fn psql_query(app: &AppHandle, db: &str, sql: &str) -> Result<String, String> {
 }
 
 /// Apply a SQL file with ON_ERROR_STOP=1; output goes to provision.log.
+/// `--single-transaction` (-1): the whole file lands or none of it does.
+/// Without it, a kill mid-file (owner closes the app during the long
+/// first run) leaves partial DDL behind — some files even record their
+/// schema_version near the top — and every later launch then fails
+/// re-applying ("relation already exists") or skips a half-applied
+/// file, so the seed never runs and nobody can ever log in (proven
+/// Nov 29). All bundled migrations are transaction-safe (no
+/// CONCURRENTLY / VACUUM / top-level BEGIN-COMMIT).
 fn psql_apply(app: &AppHandle, db: &str, file: &PathBuf, vars: &[(&str, &str)]) -> Result<(), String> {
     let psql = resource(app, "postgres/bin/psql.exe");
     let password = pg_password(app)?;
+    let log_path = data_dir(app).join("provision.log");
     let log_file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(data_dir(app).join("provision.log"))
+        .open(&log_path)
         .map_err(|e| format!("provision log: {e}"))?;
     let log_err = log_file.try_clone().map_err(|e| format!("provision log clone: {e}"))?;
     let mut cmd = Command::new(&psql);
@@ -616,6 +650,7 @@ fn psql_apply(app: &AppHandle, db: &str, file: &PathBuf, vars: &[(&str, &str)]) 
         "-U", "postgres",
         "-d", db,
         "-v", "ON_ERROR_STOP=1",
+        "-1",
         "-q",
     ]);
     for (k, v) in vars {
@@ -631,7 +666,25 @@ fn psql_apply(app: &AppHandle, db: &str, file: &PathBuf, vars: &[(&str, &str)]) 
         .status()
         .map_err(|e| format!("psql spawn: {e}"))?;
     if !status.success() {
-        return Err(format!("psql failed on {} (exit {status}); see provision.log", file.display()));
+        // Carry the actual SQL error into sidecars.log (the setup
+        // thread logs this string) — "see provision.log" alone left
+        // the owner with a login page that could never work and no
+        // visible reason.
+        let tail = std::fs::read_to_string(&log_path)
+            .map(|s| {
+                // Byte-slice on a char boundary (provision.log can
+                // carry Urdu text — a mid-char slice would panic).
+                let mut start = s.len().saturating_sub(1500);
+                while start > 0 && !s.is_char_boundary(start) {
+                    start -= 1;
+                }
+                s[start..].trim().replace('\n', " | ")
+            })
+            .unwrap_or_default();
+        return Err(format!(
+            "psql failed on {} (exit {status}); provision.log tail: {tail}",
+            file.display()
+        ));
     }
     Ok(())
 }
@@ -719,20 +772,49 @@ fn provision_database(app: &AppHandle) -> Result<(), String> {
         log(&format!("Migrations up to date ({total} files, all applied)"));
     }
 
-    // First-run seed (idempotent — safe on every start).
+    // First-run seed (idempotent — safe on every start). A MISSING seed
+    // file is a packaging failure, not a skip: silently skipping it
+    // used to mark provisioning good with zero users in the DB, so
+    // login was impossible forever with no error anywhere (Nov 29).
     let seed = init_dir.join("seed-first-run.sql");
-    if seed.exists() {
-        psql_apply(app, &db, &seed, &[("pw", SEED_PW_HASH), ("pin", SEED_PIN_HASH)])?;
-        log("First-run seed applied (idempotent)");
+    if !seed.exists() {
+        return Err(format!(
+            "first-run seed missing from the installed package: {}",
+            seed.display()
+        ));
     }
+    psql_apply(app, &db, &seed, &[("pw", SEED_PW_HASH), ("pin", SEED_PIN_HASH)])?;
+    log("First-run seed applied (idempotent)");
     // Seed supplement: data for the live-schema-parity columns and
     // tables (900_desktop_live_schema_parity.sql) that the main seed
     // could not carry. Idempotent UPDATEs/INSERTs — safe every start.
     let seed_extra = init_dir.join("seed-extra.sql");
-    if seed_extra.exists() {
-        psql_apply(app, &db, &seed_extra, &[])?;
-        log("Seed supplement applied (idempotent)");
+    if !seed_extra.exists() {
+        return Err(format!(
+            "seed supplement missing from the installed package: {}",
+            seed_extra.display()
+        ));
     }
+    psql_apply(app, &db, &seed_extra, &[])?;
+    log("Seed supplement applied (idempotent)");
+
+    // Verify the install can actually log somebody in before calling
+    // provisioning good (mirrors the CI smoke test's seeded-users
+    // assert). Without this, any silent partial seed left the owner
+    // staring at a login page that rejects every account.
+    let creds = psql_query(
+        app,
+        &db,
+        "SELECT count(*) FROM user_credentials WHERE password_hash IS NOT NULL",
+    )?;
+    let creds: i64 = creds.trim().parse().unwrap_or(0);
+    if creds < 1 {
+        return Err(
+            "provisioning verification failed: no login credentials in the database after seed"
+                .to_string(),
+        );
+    }
+    log(&format!("Provisioning verified: {creds} login credentials present"));
     // Mark provisioning as proven-good. The stale-cluster self-heal in
     // setup only ever replaces a cluster WITHOUT this marker — a cluster
     // that once provisioned successfully may hold real business data and
@@ -2127,7 +2209,9 @@ fn main() {
                 if let Err(e) = start_postgres(&handle, &state) {
                     log(&format!("Postgres sidecar failed: {e}"));
                 }
+                let mut provision_ok = true;
                 if let Err(e) = provision_database(&handle) {
+                    provision_ok = false;
                     log(&format!("Database provisioning failed: {e}"));
                     // Stale-cluster self-heal: auth failure + never
                     // provisioned here → the cluster predates the
@@ -2137,7 +2221,10 @@ fn main() {
                         match reset_stale_cluster(&handle, &state)
                             .and_then(|_| provision_database(&handle))
                         {
-                            Ok(()) => log("Stale-cluster reset succeeded — database provisioned"),
+                            Ok(()) => {
+                                provision_ok = true;
+                                log("Stale-cluster reset succeeded — database provisioned")
+                            }
                             Err(e2) => log(&format!("Stale-cluster reset failed: {e2}")),
                         }
                     }
@@ -2160,8 +2247,20 @@ fn main() {
                 } else {
                     log("POS server did not answer within 300s — showing window anyway, will keep retrying");
                 }
+                // Fresh install whose database setup failed: the login
+                // page would load but reject every account (no seeded
+                // credentials) with no explanation. Say so plainly on
+                // the splash instead of navigating to a dead login.
+                // Provisioning retries on the next launch (the marker
+                // is only written on success). An install that once
+                // provisioned fine (marker present) navigates normally
+                // — its database already holds the real data.
+                let fresh_provision_failed = !provision_ok && !provisioned_marker(&handle);
+                if fresh_provision_failed {
+                    log("Fresh-install database setup failed — showing setup error instead of a login that cannot work");
+                }
                 if let Some(window) = handle.get_webview_window("main") {
-                    if ready {
+                    if ready && !fresh_provision_failed {
                         if let Ok(url) =
                             format!("http://127.0.0.1:{}/login", pos_port()).parse::<tauri::Url>()
                         {
@@ -2172,13 +2271,13 @@ fn main() {
                         // Stay on the splash and say plainly what to send.
                         let _ = window.eval(
                             "var el=document.getElementById('status');\
-                             if(el){el.textContent='App start nahi ho saki. Ye file bhejein: %APPDATA%\\\\com.asantech.kkr-desktop\\\\sidecars.log';}\
+                             if(el){el.textContent='App start nahi ho saki. Ye files bhejein: %APPDATA%\\\\com.asantech.kkr-desktop\\\\sidecars.log aur provision.log';}\
                              var sp=document.querySelector('.spin'); if(sp){sp.style.display='none';}",
                         );
                     }
                     let _ = window.show();
                 }
-                if !ready {
+                if !ready && !fresh_provision_failed {
                     // Late-start recovery: if the server comes up after
                     // the timeout, navigate again so the cashier is not
                     // stuck on the browser error page.

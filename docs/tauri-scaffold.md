@@ -23,7 +23,7 @@ MB (4–12h of downloads). Do NOT run `cargo build` on the dev VM.
 
 On startup, in order:
 1. **Postgres** — `resources/postgres/bin/pg_ctl.exe start` on
-   `127.0.0.1:5432` (env `KKR_PG_PORT`), data dir
+   `127.0.0.1:55432` (env `KKR_PG_PORT`), data dir
    `%APPDATA%\KKR Desktop POS\postgres-data`. First run runs `initdb`
    (once — it refuses a non-empty dir). If the bundle is absent it logs
    and continues (the Node server then fails its DB connect loudly).
@@ -63,7 +63,7 @@ Commands exposed to the UI:
 ```
 
 Env vars (installer/first-run sets `KKR_PG_PASSWORD`; the rest optional):
-`KKR_DESKTOP_PORT` (3000), `KKR_PG_PORT` (5432),
+`KKR_DESKTOP_PORT` (3000), `KKR_PG_PORT` (55432),
 `KKR_PG_DATABASE` (`kkr_desktop`), `KKR_PG_PASSWORD` (required in
 production), `KKR_ALLOW_DEFAULT_PG_PASSWORD` (dev only).
 

@@ -83,7 +83,7 @@ Licence). Node.exe is the official Windows binary (nodejs.org).
    Desktop icon "KKR Desktop POS" appears.
 2. First launch: the shell runs `initdb` (creates
    `%APPDATA%\KKR Desktop POS\postgres-data`), starts Postgres on
-   127.0.0.1:5432, starts the Node server on 127.0.0.1:3000, opens the
+   127.0.0.1:55432, starts the Node server on 127.0.0.1:3000, opens the
    POS login. The POS migrations run against the local DB on first
    server start (same as a fresh staging deploy).
 3. First sync (needs net once): pull master data (items/prices) from
