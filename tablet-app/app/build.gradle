@@ -15,8 +15,8 @@ android {
         // 2026): the code is major*10000 + minor*100 + patch,
         // so it stays monotonic and aligned with desktop forever.
         // Bump BOTH together with the desktop version strings.
-        versionCode 23900
-        versionName "2.39.0"
+        versionCode 24000
+        versionName "2.40.0"
     }
 
     // Release signing (owner, Nov 28): driven entirely by env vars
