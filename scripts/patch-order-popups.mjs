@@ -577,11 +577,15 @@ const EDITS = [
   // Saved / Recent popups — same width (max-w-4xl), same
   // chrome, Up/Down selection + Enter, compact buttons (the
   // rows already are the shared detailed card).
+  // Nov 30 re-pin (275d6c6d): the file now also carries
+  // BillRequestedModal, built on the same shell with the same
+  // focused-row keys — the ONE design covers it too, so both
+  // edits below apply to both modals (count 2).
   [
     waiterFile,
     `      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
     `      <div className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
-    1,
+    2,
   ],
   [
     waiterFile,
@@ -641,7 +645,7 @@ const EDITS = [
       return;
     }
     if (e.key !== "F6" && e.key !== "F4" && e.key !== "F9") return;`,
-    1,
+    2,
   ],
   [
     waiterFile,

@@ -1325,9 +1325,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `            Waiter Orders
-          </button>`,
+            {waiterOrdersCount > 0 && (`,
     `            Waiter Orders${KEY_SPAN("Alt+W")}
-          </button>`,
+            {waiterOrdersCount > 0 && (`,
     1,
   ],
   [

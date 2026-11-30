@@ -1149,9 +1149,11 @@ function landSessionOpsDirectModule(ops: SessionOp[]) {
       "TillApp strips",
       src,
       `  const offlineQueueStrip = (`,
-      `      onDiscard={async (clientRef) => {
-        await selfOrderOutbox.discard(clientRef);
-        await refreshOutbox();
+      // End anchor updated for pin 275d6c6d: the Nov 28 Discard
+      // fix added onDiscardPayOp after onDiscard, so the block
+      // now ends with the pay-op discard's tail.
+      `        setNotice("Held payment hata di gayi hai — record audit mein save ho gaya hai.");
+        return null;
       }}
     />
   );`,

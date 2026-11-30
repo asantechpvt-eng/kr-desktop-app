@@ -870,12 +870,18 @@ import DesktopTillQr from "./DesktopTillQr";`,
   [tillFile, "cannot be charged offline", "cannot be charged while disconnected", 4],
   [tillFile, "Can't reach the server", "Can't reach the till", 1],
   [tillFile, "needs the server", "needs the till", 4],
-  [tillFile, "on the server", "on the till", 35],
+  // 35 at pin 12e19a06; 36 at 275d6c6d (Bill Req added one
+  // comment occurrence in TillApp.tsx).
+  [tillFile, "on the server", "on the till", 36],
   [tillFile, "with the server", "with the till", 1],
   [join(appDir, "app", "till", "VoidModal.tsx"), "when you're back online", "when the till connection returns", 1],
   [join(appDir, "app", "till", "VoidModal.tsx"), "You're offline", "Disconnected from the till", 2],
-  [join(appDir, "app", "till", "WaiterOrdersModal.tsx"), "when you&apos;re back online", "when the till connection returns", 1],
-  [join(appDir, "app", "till", "WaiterOrdersModal.tsx"), "Offline — showing", "Disconnected — showing", 1],
+  // 1 at pin 12e19a06; 2 at 275d6c6d (BillRequestedModal's
+  // offline note carries the same wording).
+  [join(appDir, "app", "till", "WaiterOrdersModal.tsx"), "when you&apos;re back online", "when the till connection returns", 2],
+  // 1 at pin 12e19a06; 2 at 275d6c6d (BillRequestedModal's
+  // offline note carries the same wording).
+  [join(appDir, "app", "till", "WaiterOrdersModal.tsx"), "Offline — showing", "Disconnected — showing", 2],
   [waiterFile, "when the internet returns", "when the till connection returns", 1],
   [waiterFile, "on the server", "on the till", 4],
   [join(appDir, "lib", "client.ts"), "when the internet returns", "when the till connection returns", 1],
