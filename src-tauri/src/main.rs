@@ -1942,8 +1942,9 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
 // Server sync (owner, Nov 28): the restaurant runs 100% offline on
 // this PC. Sync only copies records to the chosen subdomain — for
 // the AsanAI agent's record answers and for backup — and pulls
-// master data down. It runs in the background (every 5 minutes +
-// a manual "Sync now"), and a failure never blocks the till.
+// master data down. It runs in the background (at the chosen
+// interval — hourly by default — plus a manual "Sync now"), and
+// a failure never blocks the till.
 // Owner (Nov 30 2026): Live (pos.kkrrestaurant.com) is the
 // DEFAULT target and sync is ON by default — nobody should have
 // to open Server Sync settings for records to reach live. The
@@ -1985,6 +1986,11 @@ struct SyncSettings {
     target: Option<String>,
     email: Option<String>,
     enabled: Option<bool>,
+    /// Auto-sync interval in minutes (owner, Dec 1 2026): one of
+    /// 15 / 30 / 60 / 120, or 0 = Auto (the safe hourly default).
+    /// Anything else (or missing) means 60.
+    #[serde(rename = "intervalMinutes", default)]
+    interval_minutes: Option<u64>,
     /// One-time Live-default migration marker (Nov 30 2026). Once
     /// true, the saved target/enabled are the owner's own choice
     /// and are never stomped again.
@@ -2021,6 +2027,34 @@ fn read_sync_settings(app: &AppHandle) -> SyncSettings {
         .unwrap_or_default()
 }
 
+/// Effective auto-sync interval in minutes (owner, Dec 1 2026):
+/// the saved choice (15 / 30 / 60 / 120) or 60 for Auto (0),
+/// missing, or anything unknown — the shell never trusts an
+/// unvalidated value, and hourly is the safe default that keeps
+/// the till free of sync load.
+fn sync_interval_minutes(settings: &SyncSettings) -> u64 {
+    match settings.interval_minutes {
+        Some(15) => 15,
+        Some(30) => 30,
+        Some(60) => 60,
+        Some(120) => 120,
+        _ => 60,
+    }
+}
+
+/// Stored interval value, normalized on save: the four choices
+/// and Auto (0) are kept as-is; anything else becomes 60.
+fn normalize_interval_minutes(value: Option<u64>) -> u64 {
+    match value {
+        Some(0) => 0,
+        Some(15) => 15,
+        Some(30) => 30,
+        Some(60) => 60,
+        Some(120) => 120,
+        _ => 60,
+    }
+}
+
 fn read_sync_credentials(app: &AppHandle) -> SyncCredentials {
     std::fs::read_to_string(sync_credentials_path(app))
         .ok()
@@ -2051,6 +2085,7 @@ fn migrate_sync_defaults(app: &AppHandle) {
         "target": target.clone(),
         "email": settings.email.clone().unwrap_or_default(),
         "enabled": enabled,
+        "intervalMinutes": normalize_interval_minutes(settings.interval_minutes),
         "liveDefaultMigrated": true,
     })
     .to_string();
@@ -2352,10 +2387,11 @@ fn run_full_sync(app: &AppHandle) {
 }
 
 /// Background auto-sync: first run ~1 minute after the sidecars are
-/// up, then every hour (owner, Dec 1 2026 — was 5 minutes; hourly
-/// keeps the till free of sync load) — ON by default (owner,
-/// Nov 30 2026); the settings toggle can still turn it off. Reads
-/// the settings fresh each cycle so the toggle takes effect
+/// up, then at the chosen interval (owner, Dec 1 2026: 15 / 30 /
+/// 60 / 120 minutes or Auto — hourly by default, so the till
+/// stays free of sync load) — ON by default (owner, Nov 30 2026);
+/// the settings toggle can still turn it off. Reads the settings
+/// fresh each cycle so the toggle and the interval take effect
 /// without a restart. Non-fatal throughout.
 fn start_auto_sync(app: &AppHandle) {
     let handle = app.clone();
@@ -2366,7 +2402,7 @@ fn start_auto_sync(app: &AppHandle) {
             if settings.enabled.unwrap_or(true) {
                 run_full_sync(&handle);
             }
-            std::thread::sleep(Duration::from_secs(3600));
+            std::thread::sleep(Duration::from_secs(sync_interval_minutes(&settings) * 60));
         }
     });
 }
@@ -2385,6 +2421,7 @@ fn sync_settings_json(app: &AppHandle) -> String {
         "baseUrl": sync_base_url(&target),
         "email": settings.email.clone().unwrap_or_default(),
         "enabled": enabled,
+        "intervalMinutes": normalize_interval_minutes(settings.interval_minutes),
         "lastSynced": get_last_synced(app.clone()),
         "status": status,
         "statusAt": status_at,
@@ -2409,14 +2446,23 @@ fn save_sync_settings(
     email: String,
     password: Option<String>,
     enabled: bool,
+    interval_minutes: Option<u64>,
 ) -> Result<String, String> {
     if target != "staging" && target != "live" {
         return Err("target must be staging or live".to_string());
     }
+    // Interval (owner, Dec 1 2026): a supplied value is
+    // normalized (15 / 30 / 60 / 120 / 0=Auto kept, anything
+    // else -> 60); a missing one keeps the saved choice so an
+    // older caller can never reset it by accident.
+    let interval = normalize_interval_minutes(
+        interval_minutes.or_else(|| read_sync_settings(&app).interval_minutes),
+    );
     let body = serde_json::json!({
         "target": target.clone(),
         "email": email.clone(),
         "enabled": enabled,
+        "intervalMinutes": interval,
         // A manual save IS the owner's choice — stamp the
         // migration marker so the one-time Live-default
         // migration never stomps it later.
@@ -2431,7 +2477,7 @@ fn save_sync_settings(
         }
     }
     log(&format!(
-        "Sync settings saved: target={target} enabled={enabled}"
+        "Sync settings saved: target={target} enabled={enabled} intervalMinutes={interval}"
     ));
     if !enabled {
         write_sync_status(&app, "off");
@@ -2973,8 +3019,9 @@ fn main() {
                     }
                 }
                 // Server sync (owner, Nov 28): background loop, first
-                // run ~1 min from now, then every 5 minutes — ON by
-                // default with Live as the target (owner, Nov 30).
+                // run ~1 min from now, then at the chosen interval
+                // (hourly by default) — ON by default with Live as
+                // the target (owner, Nov 30).
                 // Started last so it never competes with first-run
                 // provisioning.
                 migrate_sync_defaults(&handle);

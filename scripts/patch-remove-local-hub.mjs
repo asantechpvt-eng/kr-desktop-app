@@ -108,6 +108,7 @@ const CASHIER_TOOLS = `"use client";
 import { useEffect, useState } from "react";
 import DesktopTillQr from "./DesktopTillQr";
 import {
+  desktopSyncIntervalText,
   desktopSyncLastSynced,
   desktopSyncStatusText,
   useDesktopSync,
@@ -328,8 +329,24 @@ function DesktopSyncButton() {
                 {sync.enabled ? "Turn OFF" : "Turn ON"}
               </button>
             </div>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-ink">Sync every</span>
+              <select
+                value={sync.intervalMinutes}
+                onChange={(e) => void sync.onIntervalChange(e.target.value)}
+                disabled={sync.busy}
+                aria-label="Sync interval"
+                className="rounded-lg border border-line bg-panel px-3 py-2 text-sm font-semibold text-ink outline-none disabled:opacity-50"
+              >
+                <option value={0}>Auto (1 hour)</option>
+                <option value={15}>Every 15 minutes</option>
+                <option value={30}>Every 30 minutes</option>
+                <option value={60}>Every hour</option>
+                <option value={120}>Every 2 hours</option>
+              </select>
+            </div>
             <p className="mt-1 text-xs text-faint">
-              Automatic sync every 5 minutes when ON. OFF = no sync at all.
+              Automatic sync runs in the background {desktopSyncIntervalText(sync.intervalMinutes)} when ON. OFF = no sync at all.
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
@@ -570,6 +587,12 @@ const EDITS = [
     shellFile,
     `function desktopSyncLastSynced(`,
     `export function desktopSyncLastSynced(`,
+    1,
+  ],
+  [
+    shellFile,
+    `function desktopSyncIntervalText(`,
+    `export function desktopSyncIntervalText(`,
     1,
   ],
 

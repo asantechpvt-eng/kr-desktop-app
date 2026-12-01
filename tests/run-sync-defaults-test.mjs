@@ -179,6 +179,48 @@ check("on/off: status plainly reads Off when disabled, whatever was stored", () 
   assert.equal(statusFor(undefined, "connected"), "connected");
 });
 
+// --- 5. Sync interval (mirror of main.rs, owner Dec 1 2026) ---
+// Rust: sync_interval_minutes — saved 15/30/60/120 kept;
+// 0 (Auto), missing, or anything unknown -> 60.
+// normalize_interval_minutes (on save) — 0/15/30/60/120 kept;
+// anything else -> 60. save_sync_settings with no interval
+// keeps the saved choice.
+function effectiveIntervalMinutes(stored) {
+  return [15, 30, 60, 120].includes(stored) ? stored : 60;
+}
+function normalizeIntervalMinutes(value) {
+  return [0, 15, 30, 60, 120].includes(value) ? value : 60;
+}
+function savedInterval(supplied, existing) {
+  return normalizeIntervalMinutes(supplied ?? existing);
+}
+
+check("interval: the four choices are kept as-is", () => {
+  for (const v of [15, 30, 60, 120]) {
+    assert.equal(effectiveIntervalMinutes(v), v);
+    assert.equal(normalizeIntervalMinutes(v), v);
+  }
+});
+check("interval: Auto (0) runs hourly and stays stored as Auto", () => {
+  assert.equal(effectiveIntervalMinutes(0), 60);
+  assert.equal(normalizeIntervalMinutes(0), 0);
+});
+check("interval: missing / unknown / hostile values clamp to 60", () => {
+  for (const v of [undefined, null, 1, 7, 45, 999, -5, "30", NaN]) {
+    assert.equal(effectiveIntervalMinutes(v), 60);
+    assert.equal(normalizeIntervalMinutes(v), 60);
+  }
+});
+check("interval: save without a value keeps the saved choice", () => {
+  assert.equal(savedInterval(undefined, 30), 30);
+  assert.equal(savedInterval(null, 0), 0);
+  assert.equal(savedInterval(15, 30), 15);
+  assert.equal(savedInterval(undefined, undefined), 60);
+});
+check("interval: fresh install (no settings) defaults to hourly", () => {
+  assert.equal(effectiveIntervalMinutes(undefined), 60);
+});
+
 console.log(results.join("\n"));
 const fails = results.filter((r) => r.startsWith("FAIL"));
 console.log(`\n${results.length - fails.length}/${results.length} passed`);

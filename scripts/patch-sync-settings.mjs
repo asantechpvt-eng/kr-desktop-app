@@ -6,7 +6,8 @@
 // NEVER depends on the subdomain — all work happens offline on
 // the till PC; the copy exists for the AsanAI agent's record
 // answers + backup. Sync is ON by default (Nov 30 2026) and
-// persistent; it runs in the background every 5 minutes. The
+// persistent; it runs in the background at the chosen interval
+// (hourly by default — owner, Dec 1 2026). The
 // login is captured at desktop sign-in
 // (scripts/patch-sync-login-capture.mjs) so nobody has to open
 // these controls for sync to connect.
@@ -49,6 +50,7 @@ const FORM_HOOK = `type DesktopSyncSettings = {
   baseUrl: string;
   email: string;
   enabled: boolean;
+  intervalMinutes: number;
   lastSynced: string | null;
   status: string;
   statusAt: number;
@@ -60,6 +62,7 @@ function useDesktopSync() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [enabled, setEnabled] = useState(false);
+  const [intervalMinutes, setIntervalMinutes] = useState(0);
   const [status, setStatus] = useState("unknown");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,6 +73,9 @@ function useDesktopSync() {
     setTarget(s.target || "live");
     setEmail(s.email || "");
     setEnabled(Boolean(s.enabled));
+    setIntervalMinutes(
+      typeof s.intervalMinutes === "number" ? s.intervalMinutes : 0,
+    );
     if (s.status) setStatus(s.status);
   }, []);
 
@@ -120,6 +126,7 @@ function useDesktopSync() {
         // (owner's PC, Nov 29 2026 — "Login failed" with no hint).
         password: password.trim() ? password.trim() : null,
         enabled,
+        intervalMinutes,
       });
       apply(raw);
       setPassword("");
@@ -148,6 +155,7 @@ function useDesktopSync() {
         email: email.trim(),
         password: null,
         enabled: next,
+        intervalMinutes,
       });
       apply(raw);
       setMsg(
@@ -156,6 +164,34 @@ function useDesktopSync() {
           : "Sync OFF — nothing will sync until you turn it on.",
       );
       if (next) void check();
+    } catch {
+      setMsg("Could not save. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Sync interval (owner, Dec 1 2026): saved immediately on
+  // change, same pattern as the ON/OFF toggle. 0 = Auto
+  // (1 hour — the safe default); the shell clamps anything
+  // unknown to 60 minutes, so the till can never be given a
+  // load-heavy cadence by accident.
+  const onIntervalChange = async (value: string) => {
+    const t = (window as unknown as { __TAURI__?: any }).__TAURI__;
+    if (!t?.core?.invoke || busy) return;
+    const next = Number(value);
+    setBusy(true);
+    setMsg("");
+    try {
+      const raw: string = await t.core.invoke("save_sync_settings", {
+        target,
+        email: email.trim(),
+        password: null,
+        enabled,
+        intervalMinutes: next,
+      });
+      apply(raw);
+      setMsg("Sync interval saved.");
     } catch {
       setMsg("Could not save. Please try again.");
     } finally {
@@ -193,7 +229,7 @@ function useDesktopSync() {
 
   return {
     settings, target, setTarget, email, setEmail, password, setPassword,
-    enabled, setEnabled, status, msg, busy, onSave, onSyncNow, onToggleEnabled,
+    enabled, setEnabled, intervalMinutes, status, msg, busy, onSave, onSyncNow, onToggleEnabled, onIntervalChange,
   };
 }
 
@@ -205,6 +241,13 @@ function desktopSyncStatusText(status: string): { text: string; cls: string } {
   if (status === "error") return { text: "Sync error", cls: "text-red-400" };
   if (status === "unreachable") return { text: "Not connected", cls: "text-red-400" };
   return { text: "Checking…", cls: "text-muted" };
+}
+
+function desktopSyncIntervalText(intervalMinutes: number): string {
+  if (intervalMinutes === 15) return "every 15 minutes";
+  if (intervalMinutes === 30) return "every 30 minutes";
+  if (intervalMinutes === 120) return "every 2 hours";
+  return "every hour";
 }
 
 function desktopSyncLastSynced(lastSynced: string | null): string {
@@ -264,8 +307,24 @@ const FORM_JSX = (sync) => `      <div className="flex flex-wrap items-center ga
           {${sync}.enabled ? "Turn OFF" : "Turn ON"}
         </button>
       </div>
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-ink">Sync every</span>
+        <select
+          value={${sync}.intervalMinutes}
+          onChange={(e) => void ${sync}.onIntervalChange(e.target.value)}
+          disabled={${sync}.busy}
+          aria-label="Sync interval"
+          className="rounded-lg border border-line bg-panel px-3 py-2 text-sm font-semibold text-ink outline-none disabled:opacity-50"
+        >
+          <option value={0}>Auto (1 hour)</option>
+          <option value={15}>Every 15 minutes</option>
+          <option value={30}>Every 30 minutes</option>
+          <option value={60}>Every hour</option>
+          <option value={120}>Every 2 hours</option>
+        </select>
+      </div>
       <p className="mt-1 text-xs text-faint">
-        Automatic sync every 5 minutes when ON. OFF = no sync at all.
+        Automatic sync runs in the background {desktopSyncIntervalText(${sync}.intervalMinutes)} when ON. OFF = no sync at all.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
