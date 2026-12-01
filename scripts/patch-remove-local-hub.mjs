@@ -314,15 +314,23 @@ function DesktopSyncButton() {
                 className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
               />
             </div>
-            <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
-              <input
-                type="checkbox"
-                checked={sync.enabled}
-                onChange={(e) => sync.setEnabled(e.target.checked)}
-                className="h-4 w-4"
-              />
-              Automatic sync ON (every 5 minutes)
-            </label>
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-ink">
+                Sync {sync.enabled ? "ON" : "OFF"}
+              </span>
+              <button
+                type="button"
+                onClick={() => void sync.onToggleEnabled()}
+                disabled={sync.busy}
+                aria-pressed={sync.enabled}
+                className="rounded-lg border border-line px-4 py-2 text-sm font-bold text-ink transition hover:bg-raised disabled:opacity-50"
+              >
+                {sync.enabled ? "Turn OFF" : "Turn ON"}
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-faint">
+              Automatic sync every 5 minutes when ON. OFF = no sync at all.
+            </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"

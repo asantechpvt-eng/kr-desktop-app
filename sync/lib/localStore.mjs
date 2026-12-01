@@ -171,7 +171,14 @@ export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
       "-h", db.host, "-p", String(db.port),
       "-U", db.user, "-d", db.database,
       "-v", "ON_ERROR_STOP=1", "-q", "-f", sqlFile,
-    ], { env: { ...process.env, PGPASSWORD: db.password }, timeout: 120_000 });
+    ], {
+      env: {
+        ...process.env,
+        PGPASSWORD: db.password,
+        PGOPTIONS: "-c statement_timeout=30000 -c lock_timeout=5000",
+      },
+      timeout: 120_000,
+    });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -152,6 +152,33 @@ check("capture: empty credentials -> skipped", () => {
   );
 });
 
+// --- 4. Sync ON/OFF gate + Off status (mirror of main.rs) ---
+// Rust: start_auto_sync runs a cycle only when
+// settings.enabled.unwrap_or(true); sync_settings_json reports
+// status "off" whenever enabled is false; check_sync_connection
+// returns "off" without probing when disabled.
+function autoSyncRunsCycle(enabled) {
+  return enabled ?? true;
+}
+function statusFor(enabled, stored) {
+  return (enabled ?? true) ? stored : "off";
+}
+
+check("on/off: OFF -> auto-sync runs NO cycle at all", () => {
+  assert.equal(autoSyncRunsCycle(false), false);
+});
+check("on/off: ON (and unset=ON by default) -> cycle runs", () => {
+  assert.equal(autoSyncRunsCycle(true), true);
+  assert.equal(autoSyncRunsCycle(undefined), true);
+});
+check("on/off: status plainly reads Off when disabled, whatever was stored", () => {
+  assert.equal(statusFor(false, "connected"), "off");
+  assert.equal(statusFor(false, "held"), "off");
+  assert.equal(statusFor(true, "connected"), "connected");
+  assert.equal(statusFor(true, "held"), "held");
+  assert.equal(statusFor(undefined, "connected"), "connected");
+});
+
 console.log(results.join("\n"));
 const fails = results.filter((r) => r.startsWith("FAIL"));
 console.log(`\n${results.length - fails.length}/${results.length} passed`);

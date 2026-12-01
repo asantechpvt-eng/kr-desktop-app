@@ -132,6 +132,37 @@ function useDesktopSync() {
     }
   };
 
+  // Clear Sync ON/OFF (owner, Dec 1 2026): one tap, saved
+  // immediately — no separate Save press. OFF means the
+  // auto-sync loop runs no cycle at all (zero load) and the
+  // status reads Off; ON resumes background cycles.
+  const onToggleEnabled = async () => {
+    const t = (window as unknown as { __TAURI__?: any }).__TAURI__;
+    if (!t?.core?.invoke || busy) return;
+    const next = !enabled;
+    setBusy(true);
+    setMsg("");
+    try {
+      const raw: string = await t.core.invoke("save_sync_settings", {
+        target,
+        email: email.trim(),
+        password: null,
+        enabled: next,
+      });
+      apply(raw);
+      setMsg(
+        next
+          ? "Sync ON — records copy in the background."
+          : "Sync OFF — nothing will sync until you turn it on.",
+      );
+      if (next) void check();
+    } catch {
+      setMsg("Could not save. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const onSyncNow = async () => {
     const t = (window as unknown as { __TAURI__?: any }).__TAURI__;
     if (!t?.core?.invoke || busy) return;
@@ -162,12 +193,14 @@ function useDesktopSync() {
 
   return {
     settings, target, setTarget, email, setEmail, password, setPassword,
-    enabled, setEnabled, status, msg, busy, onSave, onSyncNow,
+    enabled, setEnabled, status, msg, busy, onSave, onSyncNow, onToggleEnabled,
   };
 }
 
 function desktopSyncStatusText(status: string): { text: string; cls: string } {
+  if (status === "off") return { text: "Off", cls: "text-muted" };
   if (status === "connected") return { text: "Connected", cls: "text-emerald-400" };
+  if (status === "held") return { text: "Connected — sales waiting", cls: "text-amber-400" };
   if (status === "login_failed") return { text: "Login failed", cls: "text-red-400" };
   if (status === "error") return { text: "Sync error", cls: "text-red-400" };
   if (status === "unreachable") return { text: "Not connected", cls: "text-red-400" };
@@ -217,15 +250,23 @@ const FORM_JSX = (sync) => `      <div className="flex flex-wrap items-center ga
           className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
         />
       </div>
-      <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm font-semibold text-ink">
-        <input
-          type="checkbox"
-          checked={${sync}.enabled}
-          onChange={(e) => ${sync}.setEnabled(e.target.checked)}
-          className="h-4 w-4"
-        />
-        Automatic sync ON (every 5 minutes)
-      </label>
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-ink">
+          Sync {${sync}.enabled ? "ON" : "OFF"}
+        </span>
+        <button
+          type="button"
+          onClick={() => void ${sync}.onToggleEnabled()}
+          disabled={${sync}.busy}
+          aria-pressed={${sync}.enabled}
+          className="rounded-lg border border-line px-4 py-2 text-sm font-bold text-ink transition hover:bg-raised disabled:opacity-50"
+        >
+          {${sync}.enabled ? "Turn OFF" : "Turn ON"}
+        </button>
+      </div>
+      <p className="mt-1 text-xs text-faint">
+        Automatic sync every 5 minutes when ON. OFF = no sync at all.
+      </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"

@@ -1700,6 +1700,11 @@ struct SyncState {
     /// ISO-8601 timestamp of the last successful sync to staging.
     #[serde(default)]
     last_synced: Option<String>,
+    /// Sales still waiting to land after the last run (engine-
+    /// written). > 0 means the run "succeeded" but records are
+    /// held — the status must say so, never plain "connected".
+    #[serde(default)]
+    held_count: Option<u64>,
 }
 
 /// Last successful sync time, e.g. "2026-11-25T04:30:00+05:00".
@@ -2087,6 +2092,16 @@ fn read_sync_status(app: &AppHandle) -> (String, u64) {
     ("unknown".to_string(), 0)
 }
 
+/// Held-sale count from the engine-written sync-state.json
+/// (0 when absent/unreadable — older state files have no field).
+fn sync_held_count(app: &AppHandle) -> u64 {
+    std::fs::read_to_string(sync_state_path(app))
+        .ok()
+        .and_then(|t| serde_json::from_str::<SyncState>(&t).ok())
+        .and_then(|s| s.held_count)
+        .unwrap_or(0)
+}
+
 fn local_tenant_id(app: &AppHandle) -> String {
     psql_query(app, &pg_database(), "SELECT id FROM tenants LIMIT 1;")
         .ok()
@@ -2287,13 +2302,25 @@ fn run_sync_process_inner(app: &AppHandle, mode: &str) -> Result<String, String>
 /// Records the outcome in sync-status.json; never panics. Failures
 /// are classified so the UI says the true thing: "login_failed"
 /// (server reached, credentials refused — re-enter them),
-/// "unreachable" (network/timeout — the next cycle retries), or
-/// "error" (anything else, detail in sync.log).
+/// "unreachable" (network/timeout — the next cycle retries),
+/// "error" (anything else, detail in sync.log), "held" (run OK
+/// but sales still waiting — see sync_held_count), or
+/// "connected".
 fn run_full_sync(app: &AppHandle) {
     match run_sync_process(app, "full") {
         Ok(_) => {
-            log("Sync run finished OK");
-            write_sync_status(app, "connected");
+            // Status truth (owner, Dec 1 2026): a run that exits
+            // 0 with sales still held (STALE_SESSION / waiting
+            // for their session) must NOT read "connected" —
+            // the engine stamps held_count in sync-state.json.
+            let held = sync_held_count(app);
+            if held > 0 {
+                log(&format!("Sync run finished OK but {held} sale(s) held"));
+                write_sync_status(app, "held");
+            } else {
+                log("Sync run finished OK");
+                write_sync_status(app, "connected");
+            }
         }
         Err(e) => {
             log(&format!("Sync run failed: {e}"));
@@ -2347,11 +2374,16 @@ fn sync_settings_json(app: &AppHandle) -> String {
     let settings = read_sync_settings(app);
     let target = settings.target.clone().unwrap_or_else(|| "live".to_string());
     let (status, status_at) = read_sync_status(app);
+    let enabled = settings.enabled.unwrap_or(true);
+    // Sync ON/OFF (owner, Dec 1 2026): when OFF the status
+    // plainly reads "off" everywhere, whatever the last run
+    // recorded — the auto-sync loop runs no cycle at all.
+    let status = if enabled { status } else { "off".to_string() };
     serde_json::json!({
         "target": target.clone(),
         "baseUrl": sync_base_url(&target),
         "email": settings.email.clone().unwrap_or_default(),
-        "enabled": settings.enabled.unwrap_or(true),
+        "enabled": enabled,
         "lastSynced": get_last_synced(app.clone()),
         "status": status,
         "statusAt": status_at,
@@ -2400,6 +2432,9 @@ fn save_sync_settings(
     log(&format!(
         "Sync settings saved: target={target} enabled={enabled}"
     ));
+    if !enabled {
+        write_sync_status(&app, "off");
+    }
     Ok(sync_settings_json(&app))
 }
 
@@ -2412,6 +2447,12 @@ fn check_sync_connection(app: AppHandle) -> String {
     // — the till PC does the syncing. Never spawn the engine here.
     if read_app_mode(&app).map(|m| m.is_client()).unwrap_or(false) {
         return "client_mode".to_string();
+    }
+    // Sync OFF (owner, Dec 1 2026): no probe, no cycle — the
+    // status plainly reads "off" until turned back ON.
+    if !read_sync_settings(&app).enabled.unwrap_or(true) {
+        write_sync_status(&app, "off");
+        return "off".to_string();
     }
     let status = match run_sync_process(&app, "check") {
         Ok(line) => {

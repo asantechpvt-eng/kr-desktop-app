@@ -80,7 +80,9 @@
 //               linesHash } },
 //   sessions: { [localSessionId]: { clientRef, localSessionId,
 //               serverSessionId, serverSessionDay, closeClientRef,
-//               closeLanded } }
+//               closeLanded, adoptedCloseFor, adoptedCloseLanded } },
+//   meta:     { orderWatermark: { updatedAt, id },
+//               pendingOrderIds: [localOrderId] }
 // }
 // recordResults() folds engine verdicts into it after every push.
 import { createHash } from "node:crypto";
@@ -137,7 +139,15 @@ async function psqlJson(cfg, sql) {
       "-v", "ON_ERROR_STOP=1", "-tA", "-c", sql,
     ],
     {
-      env: { ...process.env, PGPASSWORD: db.password },
+      // Bounded DB work (owner, Dec 1 2026: sync must never
+      // stall the till): each statement is capped and lock
+      // waits are short — a slow read fails the cycle loudly
+      // instead of holding the database hostage.
+      env: {
+        ...process.env,
+        PGPASSWORD: db.password,
+        PGOPTIONS: "-c statement_timeout=30000 -c lock_timeout=5000",
+      },
       timeout: 120_000,
       maxBuffer: 64 * 1024 * 1024,
     },
@@ -157,9 +167,13 @@ const agg = (inner) =>
 export async function readTracking(trackingPath) {
   try {
     const raw = JSON.parse(await readFile(trackingPath, "utf8"));
-    return { orders: raw.orders ?? {}, sessions: raw.sessions ?? {} };
+    return {
+      orders: raw.orders ?? {},
+      sessions: raw.sessions ?? {},
+      meta: raw.meta ?? {},
+    };
   } catch {
-    return { orders: {}, sessions: {} };
+    return { orders: {}, sessions: {}, meta: {} };
   }
 }
 
@@ -187,6 +201,13 @@ export async function recordResults(cfg, results) {
     if (t.closeClientRef) {
       byRef.set(t.closeClientRef, { kind: "session-close", id: sessionId, entry: t });
     }
+    if (t.adoptedCloseFor) {
+      byRef.set(stableUuid(`session-close-adopted:${t.adoptedCloseFor}`), {
+        kind: "session-close-adopted",
+        id: sessionId,
+        entry: t,
+      });
+    }
   }
   let ordersRecorded = 0;
   let sessionsRecorded = 0;
@@ -202,6 +223,17 @@ export async function recordResults(cfg, results) {
         (r.status === "error" && r.code === "SESSION_ALREADY_CLOSED")
       ) {
         hit.entry.closeLanded = true;
+        closesRecorded++;
+      }
+      continue;
+    }
+    if (hit.kind === "session-close-adopted") {
+      if (
+        r.status === "created" ||
+        r.status === "duplicate" ||
+        (r.status === "error" && r.code === "SESSION_ALREADY_CLOSED")
+      ) {
+        hit.entry.adoptedCloseLanded = true;
         closesRecorded++;
       }
       continue;
@@ -326,11 +358,15 @@ export function buildOpsFromRows(rows, ctx) {
   const { branchMap, syncUserId, tracking, nowIso } = ctx;
   const ops = [];
   const skipped = {};
+  const skippedIds = {};
   const notes = [];
   const trackingPatch = { orders: {}, sessions: {} };
   const skip = (reason, orderId) => {
     skipped[reason] = (skipped[reason] ?? 0) + 1;
-    if (orderId) notes.push(`bridge: skipped order ${orderId} (${reason})`);
+    if (orderId) {
+      notes.push(`bridge: skipped order ${orderId} (${reason})`);
+      (skippedIds[reason] ??= []).push(orderId);
+    }
   };
 
   const sessionsNeeded = new Map(); // localSessionId -> session row
@@ -561,6 +597,7 @@ export function buildOpsFromRows(rows, ctx) {
     if (localDay && localDay !== t.serverSessionDay) openCandidates.set(id, s);
   }
   const sessionOps = [];
+  const adoptedCloseOps = [];
   for (const session of openCandidates.values()) {
     const trackedSession = tracking.sessions[session.id];
     // Already landed — UNLESS the landed session is an ADOPTED
@@ -589,6 +626,50 @@ export function buildOpsFromRows(rows, ctx) {
       skip("session_branch_unmapped", session.id);
       continue;
     }
+    // Wrong-day ADOPTED session (owner, Dec 1 2026): the target
+    // adopted this local session into a still-open previous-day
+    // session owned by the sync user. Re-offering the open alone
+    // loops forever — the server adopts the same open session
+    // again and every sale naming it is refused STALE_SESSION.
+    // Close the adopted session FIRST (the engine drains these
+    // closes before any open), then the re-offer below creates
+    // this day's own session and the held sales land. The close
+    // carries blind count 0 + an explanatory handover note: the
+    // adopted session is a target-side drawer whose cash count
+    // the bridge cannot know; the server computes its expected
+    // from the landed sales and the variance shows on its
+    // Z-report for the owner to see.
+    const adoptedId =
+      trackedSession?.serverSessionId &&
+      landedDay &&
+      localDay &&
+      landedDay !== localDay &&
+      !trackedSession?.adoptedCloseLanded &&
+      trackedSession?.adoptedCloseFor !== trackedSession.serverSessionId
+        ? trackedSession.serverSessionId
+        : null;
+    if (adoptedId) {
+      adoptedCloseOps.push({
+        clientRef: stableUuid(`session-close-adopted:${adoptedId}`),
+        kind: "session_close",
+        queuedAt: nowIso,
+        branchId: targetBranchId,
+        sessionId: adoptedId,
+        blindCountPaisa: 0,
+        tillExpenseIds: [],
+        tillExpenseClientRefs: [],
+        tillReceiptIds: [],
+        tillReceiptClientRefs: [],
+        newExpense: null,
+        newReceipt: null,
+        handoverNote:
+          "Auto-closed by desktop sync: previous-day session was blocking sync",
+        varianceNote: null,
+      });
+      notes.push(
+        `bridge: closing adopted previous-day session ${adoptedId} so local session ${session.id} can land on its own day`,
+      );
+    }
     sessionOps.push({
       clientRef,
       kind: "session_open",
@@ -607,6 +688,7 @@ export function buildOpsFromRows(rows, ctx) {
       // verdict lands (held sales are safe; mis-attributed sales
       // are not).
       serverSessionId: null,
+      ...(adoptedId ? { adoptedCloseFor: adoptedId } : {}),
     };
   }
 
@@ -666,7 +748,13 @@ export function buildOpsFromRows(rows, ctx) {
     };
   }
 
-  return { ops: [...sessionOps, ...ops, ...closeOps], skipped, notes, trackingPatch };
+  return {
+    ops: [...adoptedCloseOps, ...sessionOps, ...ops, ...closeOps],
+    skipped,
+    skippedIds,
+    notes,
+    trackingPatch,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -675,6 +763,69 @@ export function buildOpsFromRows(rows, ctx) {
 // Returns { queued, skipped, notes, branchMap } — branchMap lets the
 // engine pick the pull branch.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Incremental fetch plan (owner, Dec 1 2026: the 5-minute cycle must
+// be light — full-table JSON scans every cycle saturated the till
+// PC, blanking the cashier screen and timing out tablets).
+// A cycle fetches only:
+//   - orders newer than the (updated_at, id) watermark in
+//     tracking.meta, PLUS transient-skipped orders kept pending,
+//     PLUS tracked open/held orders (pay-later candidates — a
+//     payment must be seen even if updated_at did not move);
+//   - items/payments only for those candidate orders;
+//   - sessions by id (candidates' sessions + tracked sessions
+//     still needing a close or a wrong-day re-offer);
+//   - customers/reasons by id, only those the candidates name.
+// First run (no watermark yet) reads everything once, then the
+// watermark makes every later cycle proportional to NEW work.
+// ---------------------------------------------------------------------------
+
+export const TRANSIENT_SKIP_REASONS = new Set([
+  "branch_unmapped",
+  "session_missing",
+  "no_session",
+  "delivery_no_address",
+  "paid_no_payments",
+]);
+
+export function bridgeFetchPlan(tracking) {
+  const meta = tracking?.meta ?? {};
+  const wm = meta.orderWatermark;
+  const watermark =
+    wm && isUuid(wm.id) && Number.isFinite(Date.parse(wm.updatedAt ?? ""))
+      ? { updatedAt: String(wm.updatedAt), id: wm.id }
+      : null;
+  const pendingOrderIds = [
+    ...new Set((meta.pendingOrderIds ?? []).filter(isUuid)),
+  ];
+  const recheckOrderIds = Object.entries(tracking?.orders ?? {})
+    .filter(([, t]) => t && (t.pushedStatus === "open" || t.pushedStatus === "held"))
+    .map(([id]) => id)
+    .filter(isUuid);
+  const sessionIds = Object.entries(tracking?.sessions ?? {})
+    .filter(([, t]) => t && (!t.closeLanded || t.serverSessionDay))
+    .map(([id]) => id)
+    .filter(isUuid);
+  return { watermark, pendingOrderIds, recheckOrderIds, sessionIds };
+}
+
+function uuidArraySql(ids) {
+  const clean = [...new Set((ids ?? []).filter(isUuid))];
+  if (clean.length === 0) return null;
+  return `ARRAY[${clean.map((id) => `'${id}'`).join(",")}]::uuid[]`;
+}
+
+// (updated_at, id) tuple compare for watermark advancement.
+function watermarkAfter(a, b) {
+  if (!a) return b;
+  if (!b) return a;
+  const am = Date.parse(a.updatedAt ?? "");
+  const bm = Date.parse(b.updatedAt ?? "");
+  if (bm > am) return b;
+  if (bm === am && String(b.id) > String(a.id)) return b;
+  return a;
+}
 
 export async function runBridge(cfg, ctx) {
   const tracking = await readTracking(cfg.paths.syncTracking);
@@ -689,64 +840,109 @@ export async function runBridge(cfg, ctx) {
   );
   const branchMap = mapBranches(localBranches, ctx.targetBranches);
 
-  const orderRows = await psqlJson(
-    cfg,
-    agg(
-      `SELECT id, client_ref, branch_id, till_session_id, type, status,
-              table_id, customer_id, guests, order_context,
-              created_at, updated_at, subtotal_paisa,
-              discount_total_paisa, service_total_paisa,
-              tax_total_paisa, grand_total_paisa, round_off_paisa,
-              service_breakdown, service_percent_override,
-              tax_percent_override, delivery_address, delivery_phone,
-              delivery_fee_paisa, delivery_zone_id, discount_name,
-              discount_reason_id, coupon_id, loyalty_points_redeemed
-         FROM orders
-        ORDER BY created_at ASC`,
-    ),
-  );
-  const itemRows = await psqlJson(
-    cfg,
-    agg(
-      `SELECT oi.order_id, oi.item_id, oi.deal_id, oi.variant_id,
-              oi.name_snapshot, oi.variant_name_snapshot, oi.qty,
-              oi.unit_price_paisa, oi.line_discount_paisa,
-              oi.tax_rate_percent, oi.addons, oi.is_voided,
-              mi.category_id AS category_id,
-              mi.sell_by_weight AS sell_by_weight,
-              tp.prices_include_tax AS prices_include_tax
-         FROM order_items oi
-         LEFT JOIN menu_items mi ON mi.id = oi.item_id
-         LEFT JOIN tax_profiles tp ON tp.id = mi.tax_profile_id
-        ORDER BY oi.order_id, oi.sort_order, oi.created_at`,
-    ),
-  );
-  const paymentRows = await psqlJson(
-    cfg,
-    agg(
-      `SELECT order_id, payment_method_id, method_name_snapshot,
-              method_type_snapshot, amount_paisa, tendered_paisa
-         FROM order_payments
-        ORDER BY order_id, created_at`,
-    ),
-  );
-  const sessionRows = await psqlJson(
-    cfg,
-    agg(
-      `SELECT id, branch_id, opening_float_paisa, opened_at, status,
-              client_ref, blind_count_paisa, expected_paisa,
-              closed_at, handover_note
-         FROM till_sessions`,
-    ),
-  );
-  const customerRows = await psqlJson(
-    cfg,
-    agg("SELECT id, name, phone FROM customers"),
-  );
-  const reasonRows = await psqlJson(
-    cfg,
-    agg("SELECT id, name FROM discount_reasons"),
-  );
+  const plan = bridgeFetchPlan(tracking);
+  const whereParts = [];
+  if (plan.watermark) {
+    whereParts.push(
+      `(updated_at, id) > ('${plan.watermark.updatedAt}'::timestamptz, '${plan.watermark.id}'::uuid)`,
+    );
+  }
+  const recheckArr = uuidArraySql([...plan.pendingOrderIds, ...plan.recheckOrderIds]);
+  if (recheckArr) whereParts.push(`id = ANY(${recheckArr})`);
+  const candidateWhere = whereParts.length ? `WHERE ${whereParts.join(" OR ")}` : "";
+  const lightRows =
+    (await psqlJson(
+      cfg,
+      agg(
+        `SELECT id, till_session_id, customer_id, discount_reason_id, updated_at
+           FROM orders ${candidateWhere}
+          ORDER BY updated_at ASC, id ASC`,
+      ),
+    )) ?? [];
+  const candidateIds = lightRows.map((r) => r.id).filter(isUuid);
+  const candidateArr = uuidArraySql(candidateIds);
+
+  const orderRows = candidateArr
+    ? await psqlJson(
+        cfg,
+        agg(
+          `SELECT id, client_ref, branch_id, till_session_id, type, status,
+                  table_id, customer_id, guests, order_context,
+                  created_at, updated_at, subtotal_paisa,
+                  discount_total_paisa, service_total_paisa,
+                  tax_total_paisa, grand_total_paisa, round_off_paisa,
+                  service_breakdown, service_percent_override,
+                  tax_percent_override, delivery_address, delivery_phone,
+                  delivery_fee_paisa, delivery_zone_id, discount_name,
+                  discount_reason_id, coupon_id, loyalty_points_redeemed
+             FROM orders
+            WHERE id = ANY(${candidateArr})
+            ORDER BY created_at ASC`,
+        ),
+      )
+    : [];
+  const itemRows = candidateArr
+    ? await psqlJson(
+        cfg,
+        agg(
+          `SELECT oi.order_id, oi.item_id, oi.deal_id, oi.variant_id,
+                  oi.name_snapshot, oi.variant_name_snapshot, oi.qty,
+                  oi.unit_price_paisa, oi.line_discount_paisa,
+                  oi.tax_rate_percent, oi.addons, oi.is_voided,
+                  mi.category_id AS category_id,
+                  mi.sell_by_weight AS sell_by_weight,
+                  tp.prices_include_tax AS prices_include_tax
+             FROM order_items oi
+             LEFT JOIN menu_items mi ON mi.id = oi.item_id
+             LEFT JOIN tax_profiles tp ON tp.id = mi.tax_profile_id
+            WHERE oi.order_id = ANY(${candidateArr})
+            ORDER BY oi.order_id, oi.sort_order, oi.created_at`,
+        ),
+      )
+    : [];
+  const paymentRows = candidateArr
+    ? await psqlJson(
+        cfg,
+        agg(
+          `SELECT order_id, payment_method_id, method_name_snapshot,
+                  method_type_snapshot, amount_paisa, tendered_paisa
+             FROM order_payments
+            WHERE order_id = ANY(${candidateArr})
+            ORDER BY order_id, created_at`,
+        ),
+      )
+    : [];
+  const sessionIdSet = new Set(plan.sessionIds);
+  for (const r of lightRows) {
+    if (isUuid(r.till_session_id)) sessionIdSet.add(r.till_session_id);
+  }
+  const sessionArr = uuidArraySql([...sessionIdSet]);
+  const sessionRows = sessionArr
+    ? await psqlJson(
+        cfg,
+        agg(
+          `SELECT id, branch_id, opening_float_paisa, opened_at, status,
+                  client_ref, blind_count_paisa, expected_paisa,
+                  closed_at, handover_note
+             FROM till_sessions
+            WHERE id = ANY(${sessionArr})`,
+        ),
+      )
+    : [];
+  const customerArr = uuidArraySql(lightRows.map((r) => r.customer_id));
+  const customerRows = customerArr
+    ? await psqlJson(
+        cfg,
+        agg(`SELECT id, name, phone FROM customers WHERE id = ANY(${customerArr})`),
+      )
+    : [];
+  const reasonArr = uuidArraySql(lightRows.map((r) => r.discount_reason_id));
+  const reasonRows = reasonArr
+    ? await psqlJson(
+        cfg,
+        agg(`SELECT id, name FROM discount_reasons WHERE id = ANY(${reasonArr})`),
+      )
+    : [];
 
   const groupBy = (list, key) => {
     const m = new Map();
@@ -807,7 +1003,47 @@ export async function runBridge(cfg, ctx) {
   for (const [id, entry] of Object.entries(built.trackingPatch.sessions)) {
     tracking.sessions[id] = { ...tracking.sessions[id], ...entry };
   }
+  // Advance the incremental watermark over everything this cycle
+  // looked at, and keep transient-skipped orders pending so a
+  // later cycle retries them even though their updated_at is now
+  // behind the watermark. Immutable skips (voided/coupon/…) drop
+  // out — they can never build an op.
+  let watermark = plan.watermark;
+  for (const r of lightRows) {
+    if (isUuid(r.id) && r.updated_at) {
+      watermark = watermarkAfter(watermark, {
+        updatedAt: String(r.updated_at),
+        id: r.id,
+      });
+    }
+  }
+  const pendingOrderIds = [
+    ...new Set(
+      Object.entries(built.skippedIds ?? {})
+        .filter(([reason]) => TRANSIENT_SKIP_REASONS.has(reason))
+        .flatMap(([, ids]) => ids)
+        .filter(isUuid),
+    ),
+  ];
+  tracking.meta = {
+    ...(tracking.meta ?? {}),
+    ...(watermark ? { orderWatermark: watermark } : {}),
+    pendingOrderIds,
+  };
   await writeTracking(cfg.paths.syncTracking, tracking);
 
-  return { queued, skipped: built.skipped, notes: built.notes, branchMap };
+  return {
+    queued,
+    skipped: built.skipped,
+    notes: built.notes,
+    branchMap,
+    fetched: {
+      candidates: candidateIds.length,
+      orders: (orderRows ?? []).length,
+      items: (itemRows ?? []).length,
+      payments: (paymentRows ?? []).length,
+      sessions: (sessionRows ?? []).length,
+      customers: (customerRows ?? []).length,
+    },
+  };
 }

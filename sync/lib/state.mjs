@@ -9,6 +9,8 @@ export const emptyState = () => ({
   lastPushCount: 0,
   lastPullCount: 0,
   lastError: null,
+  lastHeldCount: 0,
+  lastHeldReason: null,
   lastNotes: [],
 });
 
@@ -32,7 +34,11 @@ export function formatStatus(state) {
   if (!state.lastSyncedAt) return "last synced: never";
   const when = new Date(state.lastSyncedAt).toLocaleString("en-PK", { timeZone: "Asia/Karachi" });
   const err = state.lastError ? ` — last error: ${state.lastError}` : "";
-  return `last synced: ${when} (pushed ${state.lastPushCount}, pulled ${state.lastPullCount})${err}`;
+  const held =
+    (state.lastHeldCount ?? 0) > 0
+      ? ` — ${state.lastHeldCount} sale(s) waiting to sync${state.lastHeldReason ? `: ${state.lastHeldReason}` : ""}`
+      : "";
+  return `last synced: ${when} (pushed ${state.lastPushCount}, pulled ${state.lastPullCount})${held}${err}`;
 }
 
 // Tauri-side sync-state file (Phase 3 contract) — the file the desktop UI
@@ -50,6 +56,11 @@ export async function writeTauriSyncState(tauriStatePath, state) {
     last_push_count: state.lastPushCount ?? 0,
     last_pull_count: state.lastPullCount ?? 0,
     last_error: state.lastError ?? null,
+    // Held sales (owner, Dec 1 2026): the shell reads this after
+    // a successful run and reports "held" instead of
+    // "connected" while sales wait for the target session.
+    held_count: state.lastHeldCount ?? 0,
+    held_reason: state.lastHeldReason ?? null,
     updated_at: new Date().toISOString(),
     windows_path: "%APPDATA%\\com.asantech.kkr-desktop\\sync-state.json",
   };

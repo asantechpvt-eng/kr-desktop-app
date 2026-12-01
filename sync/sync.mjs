@@ -11,8 +11,12 @@
 // Always exits 0 — the shell parses the JSON. Nothing is pushed or
 // pulled in check mode.
 import { loadConfig } from "./lib/config.mjs";
-import { ensureAuth, runSync } from "./lib/engine.mjs";
+import { ensureAuth, lowerSyncPriority, runSync } from "./lib/engine.mjs";
 import { makeClient } from "./lib/cloudClient.mjs";
+
+// Sync is background work — never let it compete with the POS
+// for CPU (owner, Dec 1 2026). Children inherit the priority.
+lowerSyncPriority();
 
 const mode = process.argv[2] && !process.argv[2].startsWith("--") ? process.argv[2] : "full";
 const configFlag = process.argv.indexOf("--config");

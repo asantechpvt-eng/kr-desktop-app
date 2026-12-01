@@ -5,8 +5,17 @@
 // `.json-snapshot` so nobody mistakes it for a real pg_dump.
 // The push itself IS the cloud copy: once the server acks the ops, the
 // day's records exist on the cloud too.
+//
+// Owner (Dec 1 2026): a full dump before EVERY 5-minute cycle —
+// while a stuck outbox never emptied — saturated the till PC.
+// The dump now runs only when the outbox CONTENT changed since
+// the last backup (marker file in the backups dir, keyed by a
+// fingerprint of the op identities). New/changed ops always get
+// a fresh pre-push dump; an unchanged stuck outbox does not
+// re-dump every cycle.
 import { execFile } from "node:child_process";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -25,9 +34,56 @@ export function stamp(d = new Date()) {
   return d.toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
 }
 
-export async function runBackup(cfg) {
+// Identity fingerprint of the outbox content: the sorted op
+// identities (clientRef|kind|finalStatus). Attempts/lastError
+// churn does NOT change it — only ops arriving or leaving do.
+export function outboxFingerprint(ops) {
+  const keys = (ops ?? [])
+    .map((q) => `${q?.op?.clientRef ?? ""}|${q?.op?.kind ?? ""}|${q?.op?.finalStatus ?? ""}`)
+    .sort();
+  return createHash("sha256").update(keys.join("\n")).digest("hex");
+}
+
+const MARKER_FILE = "backup-marker.json";
+
+async function readMarker(dir) {
+  try {
+    return JSON.parse(await readFile(path.join(dir, MARKER_FILE), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+async function writeMarker(dir, marker) {
+  await writeFile(
+    path.join(dir, MARKER_FILE),
+    JSON.stringify(marker, null, 2) + "\n",
+    "utf8",
+  );
+}
+
+export async function runBackup(cfg, outboxOps) {
   const dir = cfg.paths.backups;
   await mkdir(dir, { recursive: true });
+  // Skip when the outbox is identical to the last backed-up one
+  // AND that backup file still exists (retention may have pruned
+  // it — then dump again).
+  let ops = outboxOps;
+  if (!Array.isArray(ops)) {
+    try {
+      ops = JSON.parse(await readFile(cfg.paths.outbox, "utf8")).ops ?? [];
+    } catch {
+      ops = [];
+    }
+  }
+  const fingerprint = outboxFingerprint(ops);
+  const marker = await readMarker(dir);
+  if (marker?.fingerprint === fingerprint && marker?.file) {
+    const exists = await stat(marker.file).then(() => true).catch(() => false);
+    if (exists) {
+      return { file: marker.file, kind: "skipped-unchanged", skipped: true };
+    }
+  }
   const base = `kkr-local-${stamp()}`;
   // Try real pg_dump first (production path).
   if (cfg.localDb.password) {
@@ -40,6 +96,7 @@ export async function runBackup(cfg) {
         "-F", "c", "-f", target,
       ], { env, timeout: 120_000 });
       await pruneBackups(dir, cfg.keepBackups);
+      await writeMarker(dir, { fingerprint, file: target, at: new Date().toISOString() });
       return { file: target, kind: "pg_dump" };
     } catch (e) {
       // pg_dump missing/failed: fall through to the JSON snapshot, but say so.
@@ -53,6 +110,7 @@ export async function runBackup(cfg) {
   const target = path.join(dir, `${base}.json-snapshot`);
   await writeFile(target, JSON.stringify(snap, null, 2), "utf8");
   await pruneBackups(dir, cfg.keepBackups);
+  await writeMarker(dir, { fingerprint, file: target, at: new Date().toISOString() });
   return { file: target, kind: "json-snapshot" };
 }
 

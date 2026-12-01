@@ -8,8 +8,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { buildOpsFromRows, businessDayOf, isUuid, mapBranches, recordResults, stableUuid } from "../sync/lib/bridge.mjs";
-import { push } from "../sync/lib/engine.mjs";
+import { bridgeFetchPlan, buildOpsFromRows, businessDayOf, isUuid, mapBranches, recordResults, stableUuid } from "../sync/lib/bridge.mjs";
+import { lowerSyncPriority, push } from "../sync/lib/engine.mjs";
+import { outboxFingerprint, runBackup } from "../sync/lib/backup.mjs";
 import { writeOutbox } from "../sync/lib/outboxStore.mjs";
 
 const results = [];
@@ -563,10 +564,14 @@ check("bridge: tracked wrong-day session re-offers even with no orders to build"
   };
   // Order unchanged (already pushed) -> no sale built; the open
   // must STILL re-offer so the already-queued sale can follow.
+  // The wrong-day adopted session is also closed first (Dec 1
+  // 2026 unstick), so the re-offer can land on its own day.
   const again = buildOpsFromRows(rows, { ...ctx(), tracking });
-  assert.equal(again.ops.length, 1);
-  assert.equal(again.ops[0].kind, "session_open");
-  assert.equal(again.ops[0].clientRef, first.ops[0].clientRef);
+  assert.equal(again.ops.length, 2);
+  assert.equal(again.ops[0].kind, "session_close");
+  assert.equal(again.ops[0].sessionId, "srv-adopted");
+  assert.equal(again.ops[1].kind, "session_open");
+  assert.equal(again.ops[1].clientRef, first.ops[0].clientRef);
 });
 
 // --- engine: baked adopted id normalized to the fresh session ---
@@ -623,6 +628,178 @@ check("engine: sale baked with adopted id follows the fresh session and lands", 
   assert.equal(healSeen.sales[0].tillSessionId, "srv-fresh");
   assert.equal(push4.kept, 0);
   assert.equal(push4.failed, 0);
+});
+
+// --- Dec 1 2026: held sales surface in the push result ---
+check("engine: STALE_SESSION sales count as held with a reason", () => {
+  assert.equal(push3.held, 2);
+  assert.match(push3.heldReason ?? "", /STALE_SESSION/);
+  assert.equal(push4.held, 0);
+  assert.equal(push4.heldReason, null);
+});
+
+// --- Dec 1 2026: incremental fetch plan ---
+check("fetch plan: paid tracked orders excluded; open/held rechecked; pending + watermark carried", () => {
+  const paidId = "11111111-0000-4000-8000-000000000201";
+  const openId = "22222222-0000-4000-8000-000000000202";
+  const heldId = "33333333-0000-4000-8000-000000000203";
+  const pendingId = "44444444-0000-4000-8000-000000000204";
+  const sessAttention = "55555555-0000-4000-8000-000000000205";
+  const sessDone = "66666666-0000-4000-8000-000000000206";
+  const plan = bridgeFetchPlan({
+    orders: {
+      [paidId]: { pushedStatus: "paid" },
+      [openId]: { pushedStatus: "open" },
+      [heldId]: { pushedStatus: "held" },
+    },
+    sessions: {
+      [sessAttention]: { serverSessionId: "srv-1", closeLanded: false },
+      [sessDone]: { serverSessionId: "srv-2", closeLanded: true },
+    },
+    meta: {
+      orderWatermark: { updatedAt: "2026-11-30T10:00:00.000Z", id: paidId },
+      pendingOrderIds: [pendingId, "not-a-uuid"],
+    },
+  });
+  assert.deepEqual(plan.watermark, { updatedAt: "2026-11-30T10:00:00.000Z", id: paidId });
+  assert.deepEqual(plan.pendingOrderIds, [pendingId]);
+  assert.deepEqual(plan.recheckOrderIds.sort(), [openId, heldId].sort());
+  assert.deepEqual(plan.sessionIds, [sessAttention]);
+  // No meta -> first run reads everything (watermark null).
+  const fresh = bridgeFetchPlan({ orders: {}, sessions: {} });
+  assert.equal(fresh.watermark, null);
+  assert.deepEqual(fresh.pendingOrderIds, []);
+});
+
+// --- Dec 1 2026: adopted close emitted once, suppressed after landing ---
+check("bridge: adopted close suppressed once landed; re-offer still fires", () => {
+  const rows = baseRows();
+  const first = buildOpsFromRows(rows, ctx());
+  const tracking = {
+    orders: {},
+    sessions: {
+      [SESSION_ID]: {
+        ...first.trackingPatch.sessions[SESSION_ID],
+        serverSessionId: "srv-adopted", serverSessionDay: "2026-11-27",
+        adoptedCloseFor: "srv-adopted", adoptedCloseLanded: true,
+      },
+    },
+  };
+  const again = buildOpsFromRows(rows, { ...ctx(), tracking });
+  assert.equal(again.ops.filter((o) => o.kind === "session_close").length, 0);
+  assert.equal(again.ops.filter((o) => o.kind === "session_open").length, 1);
+});
+
+// --- Dec 1 2026: engine drains adopted close BEFORE the open ---
+const tmp5 = await mkdtemp(path.join(os.tmpdir(), "kkr-bridge-test5-"));
+const outbox5 = path.join(tmp5, "outbox.json");
+const tracking5Path = path.join(tmp5, "tracking.json");
+const unstickRows = baseRows();
+const unstickFirst = buildOpsFromRows(unstickRows, ctx());
+const unstickTracking = {
+  orders: {},
+  sessions: {
+    [SESSION_ID]: {
+      ...unstickFirst.trackingPatch.sessions[SESSION_ID],
+      serverSessionId: "srv-adopted", serverSessionDay: "2026-11-27",
+    },
+  },
+};
+const unstickBuilt = buildOpsFromRows(unstickRows, { ...ctx(), tracking: unstickTracking });
+await writeOutbox(outbox5, {
+  ops: unstickBuilt.ops.map((op) => ({ op, attempts: 0, lastError: null, failed: false })),
+  lastSyncAt: null,
+});
+await writeTracking(tracking5Path, {
+  orders: unstickBuilt.trackingPatch.orders,
+  sessions: {
+    [SESSION_ID]: {
+      ...unstickTracking.sessions[SESSION_ID],
+      ...unstickBuilt.trackingPatch.sessions[SESSION_ID],
+    },
+  },
+});
+const unstickLog = [];
+const fakeClient5 = {
+  pushSessionOps: async (ops) => {
+    for (const op of ops) unstickLog.push(op.kind);
+    return {
+      results: ops.map((op) => ({
+        clientRef: op.clientRef, status: "created",
+        ...(op.kind === "session_open"
+          ? { sessionId: "srv-fresh", sessionTradingDay: "2026-11-28" }
+          : {}),
+      })),
+    };
+  },
+  pushSales: async (ops) => {
+    for (const op of ops) unstickLog.push(`sale:${op.tillSessionId}`);
+    return {
+      results: ops.map((op) => ({
+        clientRef: op.clientRef, status: "created", orderId: "srv-o", orderNumber: 11,
+      })),
+    };
+  },
+};
+const cfg5 = {
+  ...cfg,
+  paths: { ...cfg.paths, outbox: outbox5, syncTracking: tracking5Path },
+};
+const push5 = await push(cfg5, fakeClient5);
+await recordResults(cfg5, push5.results);
+const tracking5After = JSON.parse(await readFile(tracking5Path, "utf8"));
+
+check("engine: adopted close lands before open; sale lands on fresh session; nothing held", () => {
+  assert.deepEqual(unstickLog, ["session_close", "session_open", "sale:srv-fresh"]);
+  assert.equal(push5.kept, 0);
+  assert.equal(push5.held, 0);
+  assert.equal(tracking5After.sessions[SESSION_ID].adoptedCloseLanded, true);
+  assert.equal(tracking5After.sessions[SESSION_ID].serverSessionId, "srv-fresh");
+  assert.equal(tracking5After.sessions[SESSION_ID].serverSessionDay, "2026-11-28");
+});
+
+// --- Dec 1 2026: backup only when the outbox changed ---
+const tmp6 = await mkdtemp(path.join(os.tmpdir(), "kkr-bridge-test6-"));
+const backups6 = path.join(tmp6, "backups");
+const cfg6 = {
+  keepBackups: 7,
+  paths: {
+    outbox: path.join(tmp6, "outbox.json"),
+    localStore: path.join(tmp6, "store.json"),
+    backups: backups6,
+  },
+  localDb: { host: "127.0.0.1", port: 5432, database: "x", user: "x", password: "" },
+};
+const opsA = [{ op: { clientRef: "a-1", kind: "offline_sale", finalStatus: "paid" }, attempts: 0 }];
+const backup1 = await runBackup(cfg6, opsA);
+const backup2 = await runBackup(cfg6, opsA);
+const opsB = [...opsA, { op: { clientRef: "b-2", kind: "offline_sale", finalStatus: "paid" }, attempts: 0 }];
+const backup3 = await runBackup(cfg6, opsB);
+const marker6 = JSON.parse(await readFile(path.join(backups6, "backup-marker.json"), "utf8"));
+
+check("backup: unchanged outbox skips the dump; changed outbox dumps again", () => {
+  assert.equal(backup1.skipped, undefined);
+  assert.equal(backup2.skipped, true);
+  assert.equal(backup2.file, backup1.file);
+  assert.equal(backup3.skipped, undefined);
+  // Same-second runs share a stamp filename; the marker is the
+  // proof the third run really dumped the changed outbox.
+  assert.equal(marker6.fingerprint, outboxFingerprint(opsB));
+  // Attempts churn alone does not change the fingerprint.
+  assert.equal(
+    outboxFingerprint(opsA),
+    outboxFingerprint([{ op: { ...opsA[0].op }, attempts: 9 }]),
+  );
+  assert.notEqual(outboxFingerprint(opsA), outboxFingerprint(opsB));
+});
+
+// --- Dec 1 2026: sync runs at below-normal priority ---
+check("priority: lowerSyncPriority drops this process below normal (children inherit)", () => {
+  const ok = lowerSyncPriority();
+  assert.equal(typeof ok, "boolean");
+  if (ok) {
+    assert.equal(os.getPriority(process.pid), os.constants.priority.PRIORITY_BELOW_NORMAL);
+  }
 });
 
 console.log(results.join("\n"));

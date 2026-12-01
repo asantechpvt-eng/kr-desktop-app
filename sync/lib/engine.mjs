@@ -23,12 +23,37 @@
 // data down. It runs in the background; a failure never blocks the
 // till, and last_synced advances ONLY on a successful run — agent
 // answers carry that stamp, so it must never pretend to be fresh.
+import os from "node:os";
 import { applyVerdicts, login, makeClient } from "./cloudClient.mjs";
-import { chunk, readOutbox, splitOps, writeOutbox } from "./outboxStore.mjs";
+import { chunk, readOutbox, SALES_KINDS, splitOps, writeOutbox } from "./outboxStore.mjs";
 import { applyMasterData, applyPostgresPull, readLocalStore, writeLocalStore } from "./localStore.mjs";
 import { runBackup } from "./backup.mjs";
 import { writeState, writeTauriSyncState } from "./state.mjs";
 import { readTracking, recordResults, runBridge } from "./bridge.mjs";
+
+// Background-friendly sync (owner, Dec 1 2026: "sync background
+// pr chly software pr pta e na chly or software lack na kry
+// bilkul b" — the POS must not even notice sync running).
+// The engine drops its own scheduling priority to BELOW_NORMAL
+// at the start of every run; psql/pg_dump children inherit it
+// (Windows priority class + POSIX nice both inherit), so the
+// Node POS server and Postgres always win the CPU. All DB work
+// is sequential (never parallel psql processes) and push
+// batches pause briefly between chunks to smooth DB load.
+export function lowerSyncPriority() {
+  try {
+    os.setPriority(process.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    return true;
+  } catch {
+    return false; // platform refused — sync still runs, just at normal priority
+  }
+}
+
+const BATCH_PAUSE_MS = Number(process.env.KKR_SYNC_BATCH_PAUSE_MS || 25);
+const batchPause = () =>
+  BATCH_PAUSE_MS > 0
+    ? new Promise((r) => setTimeout(r, BATCH_PAUSE_MS))
+    : Promise.resolve();
 
 export async function ensureAuth(cfg) {
   if (cfg.cookie) return cfg.cookie;
@@ -42,10 +67,13 @@ export async function push(cfg, client) {
   const outbox = await readOutbox(cfg.paths.outbox);
   const { sales, session } = splitOps(outbox.ops);
   const total = sales.length + session.length;
-  if (total === 0) return { attempted: 0, created: 0, duplicates: 0, failed: 0, kept: 0, notes: [], results: [] };
+  if (total === 0) return { attempted: 0, created: 0, duplicates: 0, failed: 0, kept: 0, held: 0, heldReason: null, notes: [], results: [] };
 
-  // Backup BEFORE any push (rule: backup first, then push).
-  const backup = await runBackup(cfg);
+  // Backup BEFORE any push (rule: backup first, then push) —
+  // but only when the outbox changed since the last backup
+  // (owner, Dec 1 2026: a full pg_dump every cycle while a
+  // stuck outbox never emptied saturated the till PC).
+  const backup = await runBackup(cfg, outbox.ops);
 
   let created = 0, duplicates = 0, failed = 0;
   const notes = [];
@@ -88,6 +116,35 @@ export async function push(cfg, client) {
     [...sessionMap.entries()].map(([local, server]) => [server, local]),
   );
 
+  // Adopted-session closes drain FIRST (owner, Dec 1 2026): a
+  // session_close naming a raw server session id (not "local:")
+  // can only be the bridge closing a wrong-day ADOPTED session.
+  // It must land before the re-offered session_open, or the
+  // server adopts the same still-open session again and the
+  // STALE_SESSION loop never breaks. Local session closes
+  // always carry "local:<id>" here and drain inside their
+  // session group, after that session's sales.
+  const preClose = [];
+  const sessionRest = [];
+  for (const q of session) {
+    const sid = q.op.sessionId;
+    if (
+      q.op.kind === "session_close" &&
+      typeof sid === "string" &&
+      sid &&
+      !sid.startsWith("local:")
+    ) {
+      preClose.push(q);
+    } else {
+      sessionRest.push(q);
+    }
+  }
+  for (const batch of chunk(preClose, cfg.batchSize)) {
+    const { results } = await client.pushSessionOps(batch.map((q) => q.op));
+    tally(batch, results);
+    await batchPause();
+  }
+
   // Group key: the local session an op belongs to. Ops whose
   // session id was already rewritten to a server UUID by an
   // earlier run map back through the tracking; ops with no
@@ -116,7 +173,7 @@ export async function push(cfg, client) {
     if (!Number.isFinite(t)) return;
     if (bucket.sortAt === null || t < bucket.sortAt) bucket.sortAt = t;
   };
-  for (const q of session) {
+  for (const q of sessionRest) {
     const bucket = bucketFor(q);
     if (q.op.kind === "session_open") {
       bucket.opens.push(q);
@@ -146,6 +203,7 @@ export async function push(cfg, client) {
         }
       }
       tally(batch, results);
+      await batchPause();
     }
     // Rewrite session ids from the mapping. A sale whose session
     // never landed (its session_open failed or is missing) WAITS
@@ -183,10 +241,12 @@ export async function push(cfg, client) {
     for (const batch of chunk(readySales, cfg.batchSize)) {
       const { results } = await client.pushSales(batch.map((q) => q.op));
       tally(batch, results);
+      await batchPause();
     }
     for (const batch of chunk(bucket.others, cfg.batchSize)) {
       const { results } = await client.pushSessionOps(batch.map((q) => q.op));
       tally(batch, results);
+      await batchPause();
     }
   };
 
@@ -196,7 +256,27 @@ export async function push(cfg, client) {
   const order = new Map(outbox.ops.map((q, i) => [q.op.clientRef, i]));
   remaining.sort((a, b) => (order.get(a.op.clientRef) ?? 0) - (order.get(b.op.clientRef) ?? 0));
   await writeOutbox(cfg.paths.outbox, { ops: remaining, lastSyncAt: new Date().toISOString() });
-  return { attempted: total, created, duplicates, failed, kept: remaining.length, notes, backup: backup.file, results: allResults };
+  // Held sales (owner, Dec 1 2026): sales still queued because
+  // the target session state is not ready (STALE_SESSION /
+  // SESSION_CLOSED / waiting for their session to land). They
+  // must surface in the sync status — a run that landed
+  // nothing must never read as plain "connected".
+  const heldSales = remaining.filter(
+    (q) => SALES_KINDS.has(q.op.kind) && !q.failed,
+  );
+  return {
+    attempted: total,
+    created,
+    duplicates,
+    failed,
+    kept: remaining.length,
+    held: heldSales.length,
+    heldReason: heldSales.length ? (heldSales[0].lastError ?? null) : null,
+    notes,
+    backup: backup.file,
+    backupSkipped: backup.skipped === true,
+    results: allResults,
+  };
 }
 
 export async function pull(cfg, client) {
@@ -234,6 +314,7 @@ export async function pull(cfg, client) {
 }
 
 export async function runSync(cfg, mode = "full") {
+  lowerSyncPriority();
   const cookie = await ensureAuth(cfg);
   const client = makeClient(cfg.baseUrl, cookie);
   const result = { mode, at: new Date().toISOString(), bridge: null, push: null, pull: null, error: null };
@@ -262,7 +343,12 @@ export async function runSync(cfg, mode = "full") {
         throw new Error("bridge: could not resolve the sync user (/api/me) — check the sync login");
       }
       const bridgeInfo = await runBridge(cfg, ctx);
-      result.bridge = { queued: bridgeInfo.queued, skipped: bridgeInfo.skipped, notes: bridgeInfo.notes };
+      result.bridge = {
+        queued: bridgeInfo.queued,
+        skipped: bridgeInfo.skipped,
+        notes: bridgeInfo.notes,
+        fetched: bridgeInfo.fetched ?? null,
+      };
       // Pull branch: configured id wins; else the mapped target
       // branch (single-branch reality); else first active target.
       if ((!cfg.branchId || cfg.branchId.startsWith("REPLACE")) && bridgeInfo.branchMap.size > 0) {
@@ -299,6 +385,11 @@ export async function runSync(cfg, mode = "full") {
     lastPushCount: result.push ? result.push.attempted : 0,
     lastPullCount: result.pull ? result.pull.items + result.pull.stockRows : 0,
     lastError: null,
+    // Held sales ride in the state so the shell/UI can say
+    // "connected — sales waiting" instead of plain "connected"
+    // while nothing lands (owner, Dec 1 2026).
+    lastHeldCount: result.push?.held ?? 0,
+    lastHeldReason: result.push?.heldReason ?? null,
     lastNotes: result.push?.notes || [],
   });
   await writeTauriSyncState(cfg.paths.tauriState, state);
