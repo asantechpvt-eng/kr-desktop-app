@@ -2352,10 +2352,11 @@ fn run_full_sync(app: &AppHandle) {
 }
 
 /// Background auto-sync: first run ~1 minute after the sidecars are
-/// up, then every 5 minutes — ON by default (owner, Nov 30 2026);
-/// the settings toggle can still turn it off. Reads the settings
-/// fresh each cycle so the toggle takes effect without a restart.
-/// Non-fatal throughout.
+/// up, then every hour (owner, Dec 1 2026 — was 5 minutes; hourly
+/// keeps the till free of sync load) — ON by default (owner,
+/// Nov 30 2026); the settings toggle can still turn it off. Reads
+/// the settings fresh each cycle so the toggle takes effect
+/// without a restart. Non-fatal throughout.
 fn start_auto_sync(app: &AppHandle) {
     let handle = app.clone();
     std::thread::spawn(move || {
@@ -2365,7 +2366,7 @@ fn start_auto_sync(app: &AppHandle) {
             if settings.enabled.unwrap_or(true) {
                 run_full_sync(&handle);
             }
-            std::thread::sleep(Duration::from_secs(300));
+            std::thread::sleep(Duration::from_secs(3600));
         }
     });
 }
