@@ -577,15 +577,17 @@ const EDITS = [
   // Saved / Recent popups — same width (max-w-4xl), same
   // chrome, Up/Down selection + Enter, compact buttons (the
   // rows already are the shared detailed card).
-  // Nov 30 re-pin (275d6c6d): the file now also carries
+  // Nov 30 re-pin (275d6c6d): the file then also carried
   // BillRequestedModal, built on the same shell with the same
-  // focused-row keys — the ONE design covers it too, so both
-  // edits below apply to both modals (count 2).
+  // focused-row keys — the ONE design covered it too (count 2).
+  // Dec 1 re-pin (759675e7): Bill Req is not in this tree, so
+  // both edits below apply once (count 1). If Bill Req ships
+  // and the pin moves onto it, restore count 2 here.
   [
     waiterFile,
     `      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
     `      <div className="desktop-popup-arrows flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl bg-panel p-5 shadow-2xl">`,
-    2,
+    1,
   ],
   [
     waiterFile,
@@ -645,7 +647,7 @@ const EDITS = [
       return;
     }
     if (e.key !== "F6" && e.key !== "F4" && e.key !== "F9") return;`,
-    2,
+    1,
   ],
   [
     waiterFile,

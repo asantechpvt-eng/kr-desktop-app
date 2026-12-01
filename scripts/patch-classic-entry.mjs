@@ -11,8 +11,9 @@
 //    in the bill grid's Rate cell, and only for items whose
 //    Allow Price Change flag is ON (patch-allow-price-change +
 //    db-init/902). Focus returns to Code after every add.
-//  - The "/" key cycles focus Code → Item search → Qty → Round
-//    off → Tendered → Code; Shift+"/" ("?") cycles backward.
+//  - The "/" key cycles focus Table No. → Code → Item search →
+//    Qty → Round off → Tendered → Table No.; Shift+"/" ("?")
+//    cycles backward.
 //  - Professional bordering: full-strength line variables on
 //    every field/panel (light-theme readable), BILL + PAYMENT
 //    as defined rail panels, edge-to-edge layout kept.
@@ -914,19 +915,21 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       codeEmpty: codeQuery === "",
       searchEmpty: search === "",
       mappedKeys: Object.values(shortcuts),
-      // Desktop (owner, Nov 29 2026): "/" cycles focus Code →
-      // Item search → Qty → Round off → Tendered → Code, and
+      // Desktop (owner, Nov 29 2026): "/" cycles focus Table
+      // No. → Code → Item search → Qty → Round off → Tendered
+      // → Table No., and
       // Shift+"/" ("?") cycles BACKWARD through the same stops
       // ("shift slash sy wapis b ja sky"). Round off is the
       // rail's manual box when it is enabled, else its toggle.
       // Fields that are not on screen (Tendered hides for
       // non-cash tenders) are skipped; when focus is in none
-      // of them, "/" lands on Code and "?" on the last stop.
+      // of them, "/" lands on Table No. and "?" on the last stop.
       cycleFocus: (dir: 1 | -1) => {
         const roundEl = document.getElementById(
           "classic-round-to",
         ) as HTMLInputElement | null;
         const order = [
+          "classic-entry-table",
           "classic-entry-code",
           "classic-entry-name",
           "classic-entry-qty",
@@ -1188,8 +1191,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         ((target.id === "classic-entry-code" && st.codeEmpty) ||
           (target.id === "classic-entry-name" && st.searchEmpty) ||
           target.id === "classic-entry-qty");
-      // "/" cycles focus (Code → Search → Qty → Round off →
-      // Tendered) from anywhere on the counter, Shift+"/"
+      // "/" cycles focus (Table No. → Code → Search → Qty →
+      // Round off → Tendered) from anywhere on the counter,
+      // Shift+"/"
       // ("?") cycles BACKWARD through the same stops (owner,
       // Nov 29 2026) — but never while the search dropdown
       // owns the keys, and neither ever types its character.
@@ -1325,9 +1329,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   [
     classicFile,
     `            Waiter Orders
-            {waiterOrdersCount > 0 && (`,
+          </button>`,
     `            Waiter Orders${KEY_SPAN("Alt+W")}
-            {waiterOrdersCount > 0 && (`,
+          </button>`,
     1,
   ],
   [

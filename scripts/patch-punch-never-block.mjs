@@ -3920,6 +3920,10 @@ import {
 // ---------------------------------------------------------------------------
 EDITS.push(
   // branch + rung session: corrected, never refused
+  // (Dec 1 re-pin 759675e7: upstream session-independent
+  // landing rewrote this region — resolveOrCreateSyncSession
+  // + dayStart/saleDay. The desktop keeps its audited
+  // never-block ensure instead; anchors re-based.)
   [
     offlineFile,
     `  const branch = await client.query(
@@ -3929,17 +3933,13 @@ EDITS.push(
   if (branch.rowCount === 0) {
     return fail(400, { error: "Branch not found", code: "BRANCH_NOT_FOUND", retryable: false });
   }
+  // The sale's own business day (schema 120) — read once for
+  // this drain; session placement below resolves by it.
+  const dayStart = await getBusinessDayStart(client);
+  const saleDay = businessDayOf(new Date(op.soldAt), dayStart);
+  let rehomeTo: string | null = null;
   const till = await client.query("SELECT * FROM till_sessions WHERE id = $1", [op.tillSessionId]);
-  const tillRow = till.rows[0];
-  if (!tillRow) {
-    return fail(400, { error: "Till session not found", code: "SESSION_NOT_FOUND", retryable: false });
-  }
-  if (tillRow.branch_id !== op.branchId) {
-    return fail(400, { error: "Till session belongs to a different branch", code: "BAD_OP", retryable: false });
-  }
-  if (tillRow.opened_by !== session.userId) {
-    return fail(403, { error: "This till session belongs to another cashier", code: "NOT_YOUR_SESSION", retryable: false });
-  }`,
+  let tillRow = till.rows[0];`,
     `  // Desktop punch never-block: the branch is corrected to an
   // active branch; the rung session is used when usable and
   // ensured otherwise (below) — SESSION_NOT_FOUND /
@@ -3953,16 +3953,63 @@ EDITS.push(
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(op.tillSessionId)) {
     const till = await client.query("SELECT * FROM till_sessions WHERE id = $1", [op.tillSessionId]);
     tillRow = till.rows[0];
-  }`,
+  }
+  // The sale's own business day (schema 120) — read once for
+  // this drain; session placement below resolves by it.
+  const dayStart = await getBusinessDayStart(client);
+  const saleDay = businessDayOf(new Date(op.soldAt), dayStart);
+  let rehomeTo: string | null = null;`,
     1,
   ],
   // session placement: ensure instead of STALE_SESSION / closed refusal
   [
     offlineFile,
-    `  let rehomeTo: string | null = null;
+    `  if (!tillRow) {
+    // Session-independent landing (Dec 1, 2026): the named
+    // session is not on the server (never landed, or gone) —
+    // resolve-or-create the sync user's drawer for the sale's
+    // own day instead of refusing the sale outright.
+    const resolved = await resolveOrCreateSyncSession(client, session, op.branchId, saleDay, op.soldAt);
+    if (!resolved) {
+      return fail(500, {
+        error: "The till session for this sale could not be resolved — the sale stays queued and will retry.",
+        code: "INTERNAL",
+        retryable: true,
+      });
+    }
+    tillRow = resolved;
+    rehomeTo = String(resolved.id);
+  }
+  if (tillRow.branch_id !== op.branchId) {
+    return fail(400, { error: "Till session belongs to a different branch", code: "BAD_OP", retryable: false });
+  }
+  if (tillRow.opened_by !== session.userId) {
+    return fail(403, { error: "This till session belongs to another cashier", code: "NOT_YOUR_SESSION", retryable: false });
+  }
+
+  // --- Session placement (Oct 23, 2026): a queued sale belongs to
+  // the cashier and the branch, not to the drawer session it was
+  // rung under. If that session has since closed, the sale re-homes
+  // to the same cashier's currently-open session on this branch
+  // (lib/offline-session) instead of stranding in the outbox
+  // forever — the Rs 7,079 lesson. The move is resolved ONCE, here,
+  // and both paths below (a fresh sale, and the pay leg of a sale
+  // that already landed) honour it. The audit row is written at
+  // the point the re-homed sale actually lands (below), inside
+  // the same transaction.
+  //
+  // Session-independent landing (owner order, Dec 1, 2026): the
+  // two session-state refusals that used to stand here —
+  // SESSION_CLOSED when no drawer was open, STALE_SESSION when
+  // the named drawer was from another day — are gone. Where no
+  // suitable drawer exists, resolveOrCreateSyncSession adopts or
+  // creates the sync user's drawer for the SALE's own business
+  // day, so desktop data lands on the target whether or not a
+  // session/shift dance happened there. Only a create that
+  // cannot resolve at all keeps the op queued (retryable).
   if (tillRow.status !== "open") {
-    const open = await client.query<{ id: string }>(
-      \`SELECT id FROM till_sessions
+    const open = await client.query<{ id: string; opened_at: string }>(
+      \`SELECT id, opened_at FROM till_sessions
         WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'
         ORDER BY opened_at DESC LIMIT 1\`,
       [op.branchId, session.userId],
@@ -3972,38 +4019,48 @@ EDITS.push(
       opSessionStatus: tillRow.status,
       openSessionForUser: open.rows[0] ?? null,
     });
-    if (decision.kind === "rehome") rehomeTo = decision.toSessionId;
+    if (
+      decision.kind === "rehome" &&
+      businessDayOf(new Date(open.rows[0].opened_at), dayStart) === saleDay
+    ) {
+      rehomeTo = decision.toSessionId;
+    } else {
+      // No live drawer for the sale's own day (none open at all,
+      // or only a stale previous-day drawer — re-homing there
+      // would fold this sale into the wrong day's Z-report):
+      // resolve-or-create one for the sale's own day instead of
+      // refusing (Dec 1, 2026).
+      const resolved = await resolveOrCreateSyncSession(client, session, op.branchId, saleDay, op.soldAt);
+      if (!resolved) {
+        return fail(500, {
+          error: "The till session for this sale could not be resolved — the sale stays queued and will retry.",
+          code: "INTERNAL",
+          retryable: true,
+        });
+      }
+      rehomeTo = String(resolved.id);
+    }
   } else {
     // 2-day endurance: a sale rung under a session from a PREVIOUS
     // trading day never lands on it — that would fold the new
     // day's money into the old day's Z-report. Re-home to the
-    // cashier's open session for the SALE's own day, if one
-    // exists; otherwise hold with the fix named (open today's
-    // session, then retry) — never silently dropped, never
-    // re-priced. A sale's day is its soldAt day, so a day-1 sale
-    // drained late still lands on its day-1 session. Day keys are
-    // BUSINESS days (schema 120) — the tenant's day start, read
-    // once for this drain.
-    const dayStart = await getBusinessDayStart(client);
+    // cashier's open session for the SALE's own day — and when
+    // none exists, create it server-side (Dec 1, 2026) instead
+    // of refusing STALE_SESSION: the stale drawer on the target
+    // must not strand the sale. A sale's day is its soldAt day,
+    // so a day-1 sale drained late still lands on its day-1
+    // session. Day keys are BUSINESS days (schema 120).
     const sessionDay = businessDayOf(new Date(tillRow.opened_at), dayStart);
-    const saleDay = businessDayOf(new Date(op.soldAt), dayStart);
     if (sessionDay !== saleDay) {
-      const sameDay = await client.query<{ id: string }>(
-        \`SELECT id FROM till_sessions
-          WHERE branch_id = $1 AND opened_by = $2 AND status = 'open'
-            AND (business_day_of(opened_at))::text = $3
-          ORDER BY opened_at DESC LIMIT 1\`,
-        [op.branchId, session.userId, saleDay],
-      );
-      if (sameDay.rows[0]) {
-        rehomeTo = sameDay.rows[0].id;
-      } else {
-        return fail(409, {
-          error: \`This sale was rung under a till session from \${sessionDay} — open a fresh session for \${saleDay} and retry it. The sale did not land.\`,
-          code: "STALE_SESSION",
-          retryable: false,
+      const resolved = await resolveOrCreateSyncSession(client, session, op.branchId, saleDay, op.soldAt);
+      if (!resolved) {
+        return fail(500, {
+          error: "The till session for this sale could not be resolved — the sale stays queued and will retry.",
+          code: "INTERNAL",
+          retryable: true,
         });
       }
+      rehomeTo = String(resolved.id);
     }
   }`,
     `  // Desktop punch never-block: the rung session is used only
@@ -4011,8 +4068,6 @@ EDITS.push(
   // business day; otherwise the sale re-homes to an ensured
   // open session (auto-opened when none exists) instead of
   // stranding with STALE_SESSION / SESSION_CLOSED.
-  let rehomeTo: string | null = null;
-  const dayStart = await getBusinessDayStart(client);
   const usable =
     !!tillRow &&
     tillRow.branch_id === op.branchId &&
