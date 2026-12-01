@@ -871,8 +871,9 @@ import DesktopTillQr from "./DesktopTillQr";`,
   [tillFile, "Can't reach the server", "Can't reach the till", 1],
   [tillFile, "needs the server", "needs the till", 4],
   // 35 at pin 12e19a06; 36 at 275d6c6d (Bill Req added one
-  // comment occurrence in TillApp.tsx).
-  [tillFile, "on the server", "on the till", 36],
+  // comment occurrence in TillApp.tsx); 37 at 2788f788 (KOT
+  // addition rounds added one comment occurrence).
+  [tillFile, "on the server", "on the till", 37],
   [tillFile, "with the server", "with the till", 1],
   [join(appDir, "app", "till", "VoidModal.tsx"), "when you're back online", "when the till connection returns", 1],
   [join(appDir, "app", "till", "VoidModal.tsx"), "You're offline", "Disconnected from the till", 2],

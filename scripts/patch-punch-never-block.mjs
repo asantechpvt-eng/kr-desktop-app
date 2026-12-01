@@ -2543,11 +2543,15 @@ import {
           );`,
     1,
   ],
-  // final return carries warnings
+  // final return carries warnings (KOT amend rounds made the
+  // return multi-line with kotChange — anchor on that shape)
   [
     tillUpdateFile,
-    `    return { detail, tickets, promotionDropped };`,
-    `    return { detail, tickets, promotionDropped, desktopWarnings };`,
+    `      promotionDropped,
+      // KOT amend rounds`,
+    `      promotionDropped,
+      desktopWarnings,
+      // KOT amend rounds`,
     1,
   ],
 );
