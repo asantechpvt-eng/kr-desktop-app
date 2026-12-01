@@ -1,5 +1,353 @@
-build-status: success
-ref: refs/tags/v2.40.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46433508870
-at: 2026-11-30 14:11:09 +00:00
-steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=success sign=success publish_update=success
+build-status: failure
+ref: refs/tags/v2.41.0
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/46675003059
+at: 2026-12-01 15:17:28 +00:00
+steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=failure nsis=skipped smoke=skipped upload=skipped sign=skipped publish_update=skipped
+
+----- pos-build.log (error lines) -----
+225:  290 |   if (!st.size) throw new Error("backup file came out empty");
+
+----- patch-realtime.log (last 120 lines) -----
+realtimeUrl patched for desktop LAN tablets.
+
+----- patch-version.log (last 120 lines) -----
+DesktopVersionUpdate patched into AppShell sidebar footer.
+
+----- patch-license.log (last 120 lines) -----
+DesktopLicenseGate patched into AppShell.
+DesktopLicenseCard wired into Settings page.
+DesktopLicenseCard.tsx written.
+License patches done.
+
+----- patch-qr.log (last 120 lines) -----
+DesktopQrCard wired into Settings page.
+DesktopQrCard.tsx written.
+QR pairing patch done.
+
+----- patch-sync.log (last 120 lines) -----
+DesktopSyncFooter patched into AppShell.
+DesktopSyncCard wired into Settings page.
+DesktopSyncCard.tsx written.
+Sync patches done.
+
+----- patch-radius.log (last 120 lines) -----
+Border-radius 5px rule appended to globals.css.
+
+----- patch-ui.log (last 120 lines) -----
+Desktop UI patch applied (Classic fields, Net Total, Log out, header Refresh, wrapper).
+
+----- patch-resize.log (last 120 lines) -----
+Classic rail drag-resize patched into ClassicTillView.
+
+----- patch-popup.log (last 120 lines) -----
+Tablet no-signal popup patched into TillApp.
+
+----- patch-demand.log (last 120 lines) -----
+MySectionApp: demand queue removed (connected-only).
+DemandsApp: demand queue removed (connected-only).
+Demand no-queue patch done.
+
+----- patch-demand-auto.log (last 120 lines) -----
+MySectionApp: demand auto-deliver patched.
+DemandsApp: demand auto-deliver patched.
+demands route: demand auto-deliver patched.
+section-inventory-server: demand auto-deliver patched.
+Demand auto-deliver patch done.
+
+----- patch-reset.log (last 120 lines) -----
+Data reset + backup + month closing cards wired into Settings page.
+Data reset roles lib written.
+Data reset API route written.
+Month closing API route written.
+Backup API route written.
+DesktopDataResetCard.tsx written.
+DesktopMonthClosingCard.tsx written.
+DesktopBackupCard.tsx written.
+Data reset page written.
+Data Reset sidebar entry wired into AppShell.
+Data reset + month closing + backup patches done.
+
+----- patch-design2.log (last 120 lines) -----
+Design round 2 applied (zebra, header numbers, Bill/Payment, F6/F9, List removed).
+
+----- patch-date.log (last 120 lines) -----
+packages/db: DATE columns now return YYYY-MM-DD strings.
+Date parser patch done.
+
+----- patch-cancel.log (last 120 lines) -----
+item-cancellations.ts: cancellations land approved (no owner gate).
+TillApp.tsx: cancellation reason required at the till; removal waits for the reason (Keep/×/Esc backs out).
+ItemCancellationReasonDialog.tsx: desktop wording + Keep only with onCancel + ×/Esc escape.
+Cancel no-approval patch done.
+
+----- patch-entry.log (last 120 lines) -----
+Classic entry + shortcuts applied (Code/Qty/Price entry row, F1/F2/Alt keys, Shortcuts panel, de-congested top).
+
+----- patch-price.log (last 120 lines) -----
+Allow Price Change applied (item API + edit screen toggle; column from db-init/902; edited rate persists per-bill via unitPricePaisa, flag-gated server-side).
+
+----- pos-build.log (last 120 lines) -----
+├ ƒ /api/users/staff
+├ ƒ /api/waiter/orders
+├ ƒ /api/waiter/orders/[id]/bill-request
+├ ƒ /api/waiter/orders/[id]/cancel-lines
+├ ƒ /api/waiter/orders/[id]/move-table
+├ ƒ /api/waiter/orders/[id]/rounds
+├ ƒ /api/waiter/orders/check-landed
+├ ƒ /api/waiter/orders/sync
+├ ƒ /api/waiter/tables
+├ ƒ /api/warehouse/counts
+├ ƒ /api/warehouse/counts/[id]
+├ ƒ /api/warehouse/counts/[id]/close
+├ ƒ /api/warehouse/non-food-items
+├ ƒ /api/warehouse/overview
+├ ƒ /api/warehouse/purchases
+├ ƒ /api/warehouse/references
+├ ƒ /api/warehouse/report
+├ ƒ /api/warehouse/stock
+├ ƒ /api/warehouse/suppliers
+├ ƒ /api/warehouse/wastage
+├ ƒ /assistant
+├ ƒ /attendance
+├ ƒ /cashier-expenses
+├ ƒ /credit-orders
+├ ƒ /customers
+├ ƒ /data-reset
+├ ƒ /delivery
+├ ƒ /demands
+├ ƒ /expenses
+├ ƒ /feedback
+├ ƒ /feedback/[slug]
+├ ƒ /iclock/cdata
+├ ƒ /iclock/getrequest
+├ ƒ /inventory
+├ ƒ /kds
+├ ƒ /local-hub
+├ ƒ /login
+├ ƒ /loyalty
+├ ƒ /menu
+├ ƒ /menu/addons
+├ ƒ /menu/categories
+├ ƒ /menu/deals
+├ ƒ /menu/discounts
+├ ƒ /menu/import
+├ ƒ /menu/items
+├ ƒ /my-attendance
+├ ƒ /my-expenses
+├ ƒ /my-requests
+├ ƒ /my-salary
+├ ƒ /my-section
+├ ƒ /orders
+├ ƒ /owner-dashboard
+├ ƒ /payroll
+├ ƒ /pin
+├ ƒ /platform
+├ ƒ /platform/[id]
+├ ƒ /platform/login
+├ ƒ /platform/onboard
+├ ƒ /platform/provision
+├ ƒ /platform/tenants
+├ ƒ /platform/tenants/[id]
+├ ƒ /pools
+├ ƒ /pools/[id]
+├ ƒ /printers
+├ ƒ /promotions
+├ ƒ /reports
+├ ƒ /reservations
+├ ƒ /retail/counter
+├ ƒ /retail/counter/display
+├ ƒ /retail/credit
+├ ƒ /retail/dashboard
+├ ƒ /retail/day-close
+├ ƒ /retail/prices
+├ ƒ /retail/products
+├ ƒ /retail/products/import
+├ ƒ /retail/reports
+├ ƒ /retail/schemes
+├ ƒ /retail/settings
+├ ƒ /retail/stock
+├ ƒ /retail/stock/labels
+├ ƒ /retail/stock/receive
+├ ƒ /retail/transfers
+├ ƒ /rider
+├ ƒ /self-orders
+├ ƒ /settings
+├ ƒ /settings/backup
+├ ƒ /settings/branches
+├ ƒ /settings/business-day
+├ ƒ /settings/charges
+├ ƒ /settings/delivery
+├ ƒ /settings/display
+├ ƒ /settings/fbr
+├ ƒ /settings/kitchen
+├ ƒ /settings/payments
+├ ƒ /settings/receipt
+├ ƒ /settings/roles
+├ ƒ /settings/sections
+├ ƒ /settings/shortcuts
+├ ƒ /settings/stock-reasons
+├ ƒ /settings/storefront
+├ ƒ /settings/storefront/qr
+├ ƒ /settings/storefront/qr-print
+├ ƒ /settings/taxes
+├ ƒ /shifts/history
+├ ƒ /staff
+├ ƒ /store-management
+├ ƒ /store/[slug]
+├ ƒ /till
+├ ƒ /till/sessions
+├ ƒ /waiter
+├ ƒ /waiter/my-orders
+└ ƒ /warehouse
+
+
+ƒ Proxy (Middleware)
+
+ƒ  (Dynamic)  server-rendered on demand
+
+
+added 21 packages in 3s
+
+----- tauri-build.log (last 120 lines) -----
+   Compiling raw-window-handle v0.6.2
+   Compiling zeroize v1.9.2
+   Compiling tracing v0.1.44
+   Compiling miniz_oxide v0.9.1
+   Compiling cookie v0.18.3
+   Compiling flate2 v1.1.11
+   Compiling crossbeam-channel v0.5.17
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling miniz_oxide v0.8.9
+   Compiling tauri v2.12.7
+   Compiling fdeflate v0.3.7
+   Compiling vswhom-sys v0.1.3
+   Compiling getrandom v0.2.17
+   Compiling webview2-com-macros v0.8.1
+   Compiling windows-version v0.1.7
+   Compiling const-oid v0.10.3
+   Compiling untrusted v0.9.0
+   Compiling digest v0.11.3
+   Compiling webview2-com v0.39.1
+   Compiling png v0.18.1
+   Compiling rustls-pki-types v1.16.0
+   Compiling tauri-plugin v2.7.4
+   Compiling http-body v1.1.0
+   Compiling futures-macro v0.3.34
+   Compiling rustls v0.23.46
+   Compiling httparse v1.10.1
+   Compiling byteorder v1.5.0
+   Compiling cpufeatures v0.3.1
+   Compiling wry v0.57.4
+   Compiling tauri-runtime v2.12.4
+   Compiling slab v0.4.12
+   Compiling muda v0.20.0
+   Compiling futures-task v0.3.34
+   Compiling futures-util v0.3.34
+   Compiling sha2 v0.11.2
+   Compiling ico v0.6.0
+   Compiling rustls-webpki v0.103.17
+   Compiling keyboard-types v0.8.3
+   Compiling generic-array v0.14.7
+   Compiling subtle v2.6.1
+   Compiling tauri-runtime-wry v2.12.5
+   Compiling getrandom v0.3.4
+   Compiling tower-service v0.3.3
+   Compiling unicode-segmentation v1.13.3
+   Compiling tray-icon v0.25.1
+   Compiling option-ext v0.2.0
+   Compiling try-lock v0.2.5
+   Compiling want v0.3.2
+   Compiling dirs-sys v0.5.0
+   Compiling tao v0.37.3
+   Compiling vswhom v0.1.0
+   Compiling tauri-codegen v2.7.6
+   Compiling softbuffer v0.4.8
+   Compiling rustc_version v0.4.1
+   Compiling winreg v0.56.0
+   Compiling serialize-to-javascript-impl v0.1.2
+   Compiling atomic-waker v1.1.2
+   Compiling windows_x86_64_msvc v0.53.1
+   Compiling hyper v1.13.0
+   Compiling serialize-to-javascript v0.1.2
+   Compiling embed-resource v3.0.12
+   Compiling tauri-macros v2.7.6
+   Compiling dirs v7.0.0
+   Compiling window-vibrancy v0.8.1
+   Compiling constant_time_eq v0.6.2
+   Compiling futures-channel v0.3.34
+   Compiling sync_wrapper v1.0.2
+   Compiling windows-registry v0.6.1
+   Compiling serde_repr v0.1.21
+   Compiling tower-layer v0.3.3
+   Compiling mime v0.3.18
+   Compiling ipnet v2.12.2
+   Compiling hyper-util v0.1.21
+   Compiling tower v0.5.3
+   Compiling tauri-winres v0.3.7
+   Compiling tokio-rustls v0.26.6
+   Compiling tauri-plugin-shell v2.6.0
+   Compiling tauri-plugin-updater v2.14.1
+   Compiling encoding_rs v0.8.44
+   Compiling cargo_toml v1.0.1
+   Compiling futures-sink v0.3.34
+   Compiling static_vcruntime v3.0.0
+   Compiling tauri-build v2.7.6
+   Compiling tokio-util v0.7.20
+   Compiling hyper-rustls v0.27.10
+   Compiling windows-targets v0.53.5
+   Compiling tower-http v0.6.11
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling http-body-util v0.1.5
+   Compiling typed-path v0.13.0
+   Compiling core_detect v1.0.0
+   Compiling simdutf8 v0.1.5
+   Compiling multiversion_no_op v1.0.0
+   Compiling zip v9.8.2
+   Compiling tempfile v3.27.0
+   Compiling reqwest v0.13.5
+   Compiling digest v0.10.7
+   Compiling windows-sys v0.60.2
+   Compiling kkr-desktop-pos v2.41.0 (D:\a\kr-desktop-app\kr-desktop-app\src-tauri)
+   Compiling open v5.4.5
+   Compiling shared_child v1.1.2
+   Compiling os_pipe v1.2.3
+   Compiling cpufeatures v0.2.17
+   Compiling minisign-verify v0.3.0
+   Compiling sha2 v0.10.9
+   Compiling tauri-plugin-single-instance v2.5.5
+warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use tauri-plugin-opener instead.
+    --> src\main.rs:1937:10
+     |
+1937 |         .open(path.to_string_lossy().to_string(), None)
+     |          ^^^^
+     |
+     = note: `#[warn(deprecated)]` on by default
+
+warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 7m 22s
+       Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
+
+----- stage.log (last 120 lines) -----
+
+    Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d----           12/1/2026  3:16 PM                node
+d----           12/1/2026  3:16 PM                pos-server
+d----           12/1/2026  3:16 PM                realtime
+d----           12/1/2026  3:16 PM                postgres
+d----           12/1/2026  3:16 PM                db-init
+d----           12/1/2026  3:16 PM                media
+
+    Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources\sync
+
+Mode                 LastWriteTime         Length Name
+----                 -------------         ------ ----
+d----           12/1/2026  3:16 PM                lib
+Staged 116 media files
+Staged sync engine
+
