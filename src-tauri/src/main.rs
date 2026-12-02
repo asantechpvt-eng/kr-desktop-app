@@ -60,7 +60,10 @@ use std::{
     net::{TcpStream, ToSocketAddrs, UdpSocket},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::menu::{Menu, MenuItem};
@@ -1644,10 +1647,342 @@ fn start_asanprint(app: &AppHandle, state: &State<AppState>) {
 }
 
 // ---------------------------------------------------------------------------
+// Sidecar supervision (owner, Dec 3 2026: "tab connect ka issue ni ana
+// chahye tha" — a tablet showed "site can't be reached" on 2.44).
+//
+// Until now the sidecars were spawned ONCE at startup and never
+// watched: if the Node server (or realtime, or Postgres) died or
+// hung while the app kept running, every tablet stayed disconnected
+// until somebody restarted the whole app. This supervisor closes
+// that hole:
+//   - a dead child (try_wait) is restarted at once;
+//   - a hung child (process alive, port not answering for ~30 s)
+//     is killed and restarted;
+//   - Postgres (no Child handle — pg_ctl daemonises) is probed by
+//     TCP + `pg_ctl status` and restarted when it is down;
+//   - restarts are backed off (max one per 10 s per sidecar) and
+//     every restart is logged to sidecars.log;
+//   - SHUTTING_DOWN (set by shutdown_sidecars) stops all
+//     resurrection during exit / update install.
+// It also holds the Windows "system required" execution state so
+// the till PC never sleeps while the POS is running (a sleeping
+// till disconnects every tablet; the screen may still turn off).
+// ---------------------------------------------------------------------------
+
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+/// Keep the till PC awake while the POS runs (owner: tablets must
+/// stay permanently connected — a sleeping till breaks that for
+/// every tablet at once). ES_SYSTEM_REQUIRED prevents system
+/// sleep; the display may still turn off. Called from the
+/// supervisor thread, which lives for the process lifetime (the
+/// execution state is held by the calling thread).
+#[cfg(windows)]
+fn prevent_system_sleep() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(es_flags: u32) -> u32;
+    }
+    const ES_CONTINUOUS: u32 = 0x8000_0000;
+    const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+    unsafe {
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    }
+}
+
+#[cfg(not(windows))]
+fn prevent_system_sleep() {}
+
+/// True when something accepts a TCP connection on 127.0.0.1:port.
+fn port_answers(port: u16) -> bool {
+    let addr = format!("127.0.0.1:{port}");
+    match addr.to_socket_addrs() {
+        Ok(mut it) => match it.next() {
+            Some(sa) => TcpStream::connect_timeout(&sa, Duration::from_millis(800)).is_ok(),
+            None => false,
+        },
+        Err(_) => false,
+    }
+}
+
+/// True when an HTTP server on 127.0.0.1:port actually ANSWERS a
+/// request (any response bytes). A bare TCP connect succeeds even
+/// when a Node event loop is wedged — the kernel completes the
+/// handshake while the process never replies — so the Node and
+/// realtime probes go one step further and require real bytes.
+fn http_answers(port: u16, path: &str) -> bool {
+    let addr = format!("127.0.0.1:{port}");
+    let Ok(mut it) = addr.to_socket_addrs() else {
+        return false;
+    };
+    let Some(sa) = it.next() else { return false };
+    let Ok(mut stream) = TcpStream::connect_timeout(&sa, Duration::from_millis(800)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(1200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+    let req = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    matches!(stream.read(&mut buf), Ok(n) if n > 0)
+}
+
+enum ChildState {
+    /// No child stored (never started, or already taken by shutdown).
+    Missing,
+    Alive,
+    /// The child exited — the handle has been cleared.
+    Dead,
+}
+
+/// Poll one stored child without blocking. A dead child's handle is
+/// cleared so the caller can restart it.
+fn poll_child(state: &State<AppState>, pick: fn(&mut Sidecars) -> &mut Option<Child>) -> ChildState {
+    let Ok(mut s) = state.sidecars.lock() else {
+        return ChildState::Missing;
+    };
+    let slot = pick(&mut s);
+    match slot {
+        None => ChildState::Missing,
+        Some(child) => match child.try_wait() {
+            Ok(Some(_status)) => {
+                *slot = None;
+                ChildState::Dead
+            }
+            Ok(None) => ChildState::Alive,
+            Err(_) => ChildState::Alive, // cannot tell — never kill on a guess
+        },
+    }
+}
+
+/// Kill + reap one stored child (hung sidecar restart path).
+fn kill_child(state: &State<AppState>, pick: fn(&mut Sidecars) -> &mut Option<Child>) {
+    if let Ok(mut s) = state.sidecars.lock() {
+        if let Some(mut child) = pick(&mut s).take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// True when `pg_ctl status` says the postmaster is running. Any
+/// uncertainty (no data dir yet, pg_ctl missing, spawn failure)
+/// answers true — the supervisor never touches Postgres on a guess.
+fn postgres_running(app: &AppHandle, state: &State<AppState>) -> bool {
+    let data_dir = match state.sidecars.lock() {
+        Ok(s) => s.pg_data_dir.clone(),
+        Err(_) => None,
+    };
+    let Some(data_dir) = data_dir else { return true };
+    let pg_ctl = resource(app, "postgres/bin/pg_ctl.exe");
+    if !pg_ctl.exists() {
+        return true;
+    }
+    let mut cmd = Command::new(&pg_ctl);
+    match no_window(&mut cmd)
+        .args(["status", "-D", &data_dir.to_string_lossy()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(s) => s.success(),
+        Err(_) => true,
+    }
+}
+
+/// One supervisor pass over a Node-style child sidecar: restart it
+/// when dead; kill + restart it when alive but its port has not
+/// answered for `hang_limit` consecutive probes (past the grace
+/// window after a (re)start). Returns the updated probe-failure
+/// count and last-restart instant.
+fn supervise_child(
+    state: &State<AppState>,
+    pick: fn(&mut Sidecars) -> &mut Option<Child>,
+    name: &str,
+    port: u16,
+    probe_path: &str,
+    fail_count: u32,
+    last_restart: Option<Instant>,
+    started_at: Instant,
+    restart_when_missing: bool,
+    restart: &dyn Fn() -> bool,
+) -> (u32, Option<Instant>) {
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return (fail_count, last_restart);
+    }
+    let backed_off = last_restart
+        .map(|t| t.elapsed() < Duration::from_secs(10))
+        .unwrap_or(false);
+    match poll_child(state, pick) {
+        ChildState::Dead => {
+            if backed_off {
+                return (0, last_restart);
+            }
+            log(&format!("Supervisor: {name} sidecar exited — restarting it"));
+            if restart() {
+                return (0, Some(Instant::now()));
+            }
+            return (fail_count, Some(Instant::now()));
+        }
+        ChildState::Missing => {
+            // Node: a missing child means the startup spawn failed
+            // — keep trying (backed off). Optional sidecars
+            // (realtime) may legitimately be absent when not
+            // bundled — leave those alone.
+            if restart_when_missing && !backed_off {
+                log(&format!("Supervisor: {name} sidecar not running — starting it"));
+                if restart() {
+                    return (0, Some(Instant::now()));
+                }
+                return (fail_count, Some(Instant::now()));
+            }
+            return (fail_count, last_restart);
+        }
+        ChildState::Alive => {}
+    }
+    // Alive: is it actually serving? A hung event loop keeps the
+    // process but stops answering — tablets then time out exactly
+    // as if it had died. HTTP-level probe (see http_answers).
+    if http_answers(port, probe_path) {
+        return (0, last_restart);
+    }
+    let fails = fail_count + 1;
+    // Grace: never hang-kill during the first 90 s after the
+    // supervisor starts or after a restart (slow first boot).
+    let grace_until = last_restart
+        .map(|t| t + Duration::from_secs(90))
+        .unwrap_or(started_at + Duration::from_secs(90));
+    if fails >= 6 && Instant::now() >= grace_until && !backed_off {
+        log(&format!(
+            "Supervisor: {name} sidecar not answering on :{port} for ~30s — restarting it"
+        ));
+        kill_child(state, pick);
+        if restart() {
+            return (0, Some(Instant::now()));
+        }
+        return (0, Some(Instant::now()));
+    }
+    (fails, last_restart)
+}
+
+/// Start the sidecar supervisor thread (till mode only). Runs for
+/// the process lifetime; stops itself when SHUTTING_DOWN is set.
+fn start_sidecar_supervisor(app: AppHandle) {
+    std::thread::spawn(move || {
+        // Hold the till PC awake from THIS thread (it never exits
+        // while the POS runs).
+        prevent_system_sleep();
+        log("Supervisor: watching Node / realtime / Postgres / AsanPrint — a dead or hung sidecar restarts by itself; till PC will not sleep while the POS runs");
+        let started_at = Instant::now();
+        let mut node_fails = 0u32;
+        let mut rt_fails = 0u32;
+        let mut pg_fails = 0u32;
+        let mut node_restart: Option<Instant> = None;
+        let mut rt_restart: Option<Instant> = None;
+        let mut pg_restart: Option<Instant> = None;
+        let mut ap_restart: Option<Instant> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(5));
+            if SHUTTING_DOWN.load(Ordering::SeqCst) {
+                return;
+            }
+            let state: State<AppState> = app.state();
+
+            // Node (the POS server itself — tablets die without it).
+            let (f, r) = supervise_child(
+                &state,
+                |s| &mut s.node,
+                "Node",
+                pos_port(),
+                "/login",
+                node_fails,
+                node_restart,
+                started_at,
+                true,
+                &|| match start_node(&app, &state) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log(&format!("Supervisor: Node restart failed: {e}"));
+                        false
+                    }
+                },
+            );
+            node_fails = f;
+            node_restart = r;
+
+            // Realtime (live updates; HTTP-truth masks a short
+            // outage, but a dead realtime must still come back).
+            let (f, r) = supervise_child(
+                &state,
+                |s| &mut s.realtime,
+                "Realtime",
+                realtime_port(),
+                "/health",
+                rt_fails,
+                rt_restart,
+                started_at,
+                false,
+                &|| {
+                    start_realtime(&app, &state);
+                    true
+                },
+            );
+            rt_fails = f;
+            rt_restart = r;
+
+            // AsanPrint (no port probe — death check only).
+            if matches!(poll_child(&state, |s| &mut s.asanprint), ChildState::Dead) {
+                let backed_off = ap_restart
+                    .map(|t| t.elapsed() < Duration::from_secs(10))
+                    .unwrap_or(false);
+                if !backed_off && !SHUTTING_DOWN.load(Ordering::SeqCst) {
+                    log("Supervisor: AsanPrint sidecar exited — restarting it");
+                    start_asanprint(&app, &state);
+                    ap_restart = Some(Instant::now());
+                }
+            }
+
+            // Postgres: no Child handle (pg_ctl daemonises) — TCP
+            // probe + pg_ctl status. Restart when down; after ~30 s
+            // of no answer restart regardless (start_postgres stops
+            // a wedged postmaster first; WAL recovery makes it safe).
+            if port_answers(pg_port()) {
+                pg_fails = 0;
+            } else {
+                pg_fails += 1;
+                let backed_off = pg_restart
+                    .map(|t| t.elapsed() < Duration::from_secs(10))
+                    .unwrap_or(false);
+                let past_grace = Instant::now() >= started_at + Duration::from_secs(90);
+                if !backed_off
+                    && past_grace
+                    && (pg_fails >= 6 || (pg_fails >= 3 && !postgres_running(&app, &state)))
+                    && !SHUTTING_DOWN.load(Ordering::SeqCst)
+                {
+                    log("Supervisor: Postgres not answering — restarting it");
+                    match start_postgres(&app, &state) {
+                        Ok(()) => log("Supervisor: Postgres restarted"),
+                        Err(e) => log(&format!("Supervisor: Postgres restart failed: {e}")),
+                    }
+                    pg_restart = Some(Instant::now());
+                    pg_fails = 0;
+                }
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
 // Graceful shutdown
 // ---------------------------------------------------------------------------
 
 fn shutdown_sidecars(app: &AppHandle) {
+    // The supervisor must never resurrect a sidecar we are about
+    // to stop (exit / update install) — flag first, then stop.
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     let state: State<AppState> = app.state();
     if let Ok(mut s) = state.sidecars.lock() {
         if let Some(mut child) = s.node.take() {
@@ -2960,6 +3295,13 @@ fn main() {
                 }
                 start_realtime(&handle, &state);
                 start_asanprint(&handle, &state);
+                // Supervision (owner, Dec 3 2026): watch the
+                // sidecars for the process lifetime — a dead or
+                // hung Node/realtime/Postgres restarts by itself
+                // instead of disconnecting every tablet until a
+                // manual app restart; also keeps the till PC from
+                // sleeping while the POS runs.
+                start_sidecar_supervisor(handle.clone());
 
                 // Wait up to 300s for the POS server (first run applies
                 // 136 migrations before Node even starts), then show the
