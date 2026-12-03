@@ -86,7 +86,7 @@ rem POS_REF = the exact code running on pos.kkrrestaurant.com (read from
 rem the VPS /opt/kkr-pos/DEPLOYED_REF). GitHub's main branch is far behind
 rem live, so a plain clone/pull would build an old POS. To re-pin after a
 rem live ship, update POS_REF here AND in .github\workflows\build-windows.yml.
-set "POS_REF=393cc8c544f55f52e9f9402d10e140624a7b3bca"
+set "POS_REF=73c4382b0e0441d6a2e9d8924d0e7cb06d37b748"
 set "STEP=Step 3 - Getting the POS repo (pos-repo)"
 echo [3/8] Getting the POS repo (live version %POS_REF:~0,8%) ...
 if exist "pos-repo\.git" (
