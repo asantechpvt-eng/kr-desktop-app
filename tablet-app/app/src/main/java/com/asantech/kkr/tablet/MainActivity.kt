@@ -73,6 +73,17 @@ import java.net.URL
  *    The native screen is only for a truly unconfigured app.
  *    The POS Connect buttons call KkrTablet.reconnect() for an
  *    immediate attempt; QR scan is first-pairing only.
+ *  - NEVER THE BROWSER ERROR PAGE (owner, Dec 3 2026 —
+ *    permanent solution): if a main-frame load itself fails
+ *    (no signal at all), the WebView's "Webpage not available"
+ *    page must never be what staff see. The app stays open on
+ *    its own native connecting screen — Refresh button on it —
+ *    as an overlay over the still-alive WebView, the retry
+ *    loop keeps trying by itself, and the moment the till
+ *    answers the POS loads by itself. No uninstall/reinstall
+ *    recovery ever again. The PageState machine below is what
+ *    guarantees it: the error page finishing can never stop
+ *    the retry loop.
  *  - After a mid-session drop, the page the user was on is reloaded
  *    (lastUrl). WebView cookies persist, and the till's AUTH_SECRET
  *    is stable across restarts, so the login survives a PC restart.
@@ -100,8 +111,28 @@ class MainActivity : AppCompatActivity() {
     /** Consecutive failed probes of the saved host (discovery every 3rd). */
     private var failCount = 0
 
-    /** Set when the current main-frame load errored (onPageFinished guard). */
-    private var loadHadError = false
+    /**
+     * What the WebView is showing right now (owner, Dec 3 2026 —
+     * PERMANENT solution for the "Webpage not available" dead end):
+     *
+     *  - LOADING: a POS load we asked for is in flight.
+     *  - LOADED: a POS page finished loading fine.
+     *  - CONNECTING: a main-frame load failed; the native
+     *    connecting screen (with a Refresh button) is on top and
+     *    the retry loop owns recovery.
+     *
+     * This replaces the old loadHadError flag, whose reset in
+     * onPageStarted let the WebView's OWN error page count as a
+     * successful load: onPageFinished then stopped the retry
+     * loop, and the app sat on "Webpage not available" forever —
+     * signal returning changed nothing, only a reinstall (fresh
+     * process) recovered. With an explicit state, the error
+     * page finishing can never stop recovery: in CONNECTING,
+     * onPageFinished is ignored completely.
+     */
+    private enum class PageState { LOADING, LOADED, CONNECTING }
+
+    private var pageState = PageState.LOADING
 
     /** Last successfully loaded POS page — reloaded after a mid-session drop. */
     private var lastUrl: String? = null
@@ -135,7 +166,7 @@ class MainActivity : AppCompatActivity() {
             // The retry loop owns recovery while it runs or a
             // native screen is up; the watchdog only guards the
             // loaded-page case.
-            if (!retrying && !loadHadError &&
+            if (!retrying && pageState == PageState.LOADED &&
                 errorLayout.visibility != View.VISIBLE &&
                 setupLayout.visibility != View.VISIBLE
             ) {
@@ -227,7 +258,14 @@ class MainActivity : AppCompatActivity() {
         }
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                loadHadError = false
+                // Deliberately NO state reset here (owner, Dec 3
+                // 2026): the WebView's own error page also fires
+                // onPageStarted, and resetting state there is
+                // what let the error page masquerade as a
+                // successful POS load and kill the retry loop.
+                // State changes only in loadPosUrl (LOADING),
+                // onReceivedError (CONNECTING) and a genuine
+                // POS onPageFinished (LOADED).
             }
 
             override fun onReceivedError(
@@ -235,28 +273,52 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                // Only main-page failures matter; sub-resource errors are noise.
+                // Only main-page failures matter; sub-resource
+                // errors (images, scripts, socket polls) are
+                // noise and must never trigger this state.
                 if (request?.isForMainFrame == true) {
-                    loadHadError = true
-                    // Owner, Nov 29: a CONFIGURED tablet (till saved)
-                    // must NEVER land on the native dead-end screen
-                    // when the net drops — the POS WebView stays
-                    // alive (its own offline queue keeps working)
-                    // and the retry loop heals the connection in
-                    // the background. The native screen remains
-                    // only as a last resort for an app with no
-                    // till saved yet. The saved till is never
-                    // cleared by an error path (QR scan is once).
+                    pageState = PageState.CONNECTING
+                    // Owner, Dec 3 2026 (permanent solution):
+                    // the WebView's "Webpage not available" page
+                    // must NEVER be what staff see. The app
+                    // stays open on its own native connecting
+                    // screen — with a Refresh button — while
+                    // the retry loop keeps trying by itself;
+                    // the moment the till answers, the POS
+                    // loads by itself. No uninstall, no manual
+                    // step, ever.
+                    //
+                    // The connecting screen is an OVERLAY: the
+                    // WebView stays alive underneath (owner,
+                    // Nov 29 — a mid-session drop must not kill
+                    // the POS page or its offline queue in
+                    // localStorage). The saved till is never
+                    // cleared by an error path (QR scan is
+                    // once).
+                    try {
+                        view?.stopLoading()
+                    } catch (e: Exception) {
+                        // ignore
+                    }
                     if (prefs.getString(KEY_TILL_HOST, "").isNullOrEmpty()) {
                         showError()
+                    } else {
+                        showConnecting()
                     }
                     startRetryLoop()
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (loadHadError) return
+                // In CONNECTING this callback is the WebView's
+                // error page finishing — ignore it completely:
+                // it must never stop the retry loop, never
+                // become lastUrl, never hide the connecting
+                // screen. Recovery happens only through the
+                // retry loop's probe success -> loadPos.
+                if (pageState == PageState.CONNECTING) return
                 if (url.isNullOrEmpty() || url == "about:blank") return
+                pageState = PageState.LOADED
                 lastUrl = url
                 stopRetryLoop()
                 errorLayout.visibility = View.GONE
@@ -278,7 +340,7 @@ class MainActivity : AppCompatActivity() {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     runOnUiThread {
-                        if (loadHadError ||
+                        if (pageState == PageState.CONNECTING ||
                             errorLayout.visibility == View.VISIBLE ||
                             setupLayout.visibility == View.VISIBLE
                         ) {
@@ -366,9 +428,15 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Keep-alive service must be up (no-op if already running).
         startKeepAlive()
-        // Safety net: if we came back to an error/setup screen, make
-        // sure the auto-retry loop is running (no-op if it already is).
-        if (errorLayout.visibility == View.VISIBLE || setupLayout.visibility == View.VISIBLE) {
+        // Safety net: if we came back to the connecting state or
+        // an error/setup screen, make sure the auto-retry loop
+        // is running and try once right away (no-op if the loop
+        // already is). A healthy loaded POS is left untouched.
+        if (pageState == PageState.CONNECTING ||
+            errorLayout.visibility == View.VISIBLE || setupLayout.visibility == View.VISIBLE
+        ) {
+            failCount = 0
+            runConnectRound(manual = true)
             startRetryLoop()
         }
     }
@@ -649,7 +717,7 @@ class MainActivity : AppCompatActivity() {
         errorLayout.visibility = View.GONE
         setupLayout.visibility = View.GONE
         webView.visibility = View.VISIBLE
-        loadHadError = false
+        pageState = PageState.LOADING
         webView.loadUrl(url)
     }
 
@@ -686,6 +754,25 @@ class MainActivity : AppCompatActivity() {
     private fun showError() {
         webView.visibility = View.GONE
         setupLayout.visibility = View.GONE
+        errorLayout.visibility = View.VISIBLE
+        updateStatusText()
+    }
+
+    /**
+     * The no-signal state (owner, Dec 3 2026): the app stays
+     * OPEN on its own native connecting screen — Refresh
+     * button on it, auto-retry running behind it — instead of
+     * the WebView's "Webpage not available" page. It is an
+     * overlay (errorLayout is declared after the WebView in
+     * the FrameLayout, so it draws on top): the WebView is
+     * deliberately NOT hidden, so a POS page loaded before
+     * the drop (and its offline queue) stays alive
+     * underneath. The moment a probe succeeds, loadPos hides
+     * this and the POS is back by itself.
+     */
+    private fun showConnecting() {
+        setupLayout.visibility = View.GONE
+        webView.visibility = View.VISIBLE
         errorLayout.visibility = View.VISIBLE
         updateStatusText()
     }
@@ -907,7 +994,17 @@ class MainActivity : AppCompatActivity() {
                     try {
                         stopRetryLoop()
                         failCount = 0
-                        loadHadError = false
+                        // If a POS page is loaded, we are back
+                        // to the loaded state (the page stays
+                        // exactly as it is). If we were on the
+                        // connecting screen with nothing ever
+                        // loaded, stay in CONNECTING with the
+                        // screen (and its Refresh button) up —
+                        // never a dead end.
+                        if (!lastUrl.isNullOrEmpty()) {
+                            pageState = PageState.LOADED
+                            errorLayout.visibility = View.GONE
+                        }
                         prefs.edit()
                             .remove(KEY_TILL_HOST)
                             .remove(KEY_TILL_PORT)
