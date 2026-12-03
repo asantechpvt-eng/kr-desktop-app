@@ -1051,6 +1051,44 @@ class MainActivity : AppCompatActivity() {
                 false
             }
         }
+
+        /**
+         * Owner, Dec 3 2026: the tab must remember the login —
+         * staff never retype username + password. The POS login
+         * page hands the last SUCCESSFUL sign-in here (one JSON
+         * payload, POS lib/remember-login.ts); it is kept in
+         * this app's private storage so it survives a till IP
+         * change (new web origin), a WebView storage wipe and
+         * app updates. It is only ever read back by the POS
+         * login page to pre-fill its own form, and sent nowhere
+         * except that form's login request to the till.
+         */
+        @JavascriptInterface
+        fun saveLogin(json: String) {
+            try {
+                prefs.edit().putString(KEY_SAVED_LOGIN, json).apply()
+            } catch (e: Exception) {
+                // Never let a bridge call crash the POS.
+            }
+        }
+
+        @JavascriptInterface
+        fun getLogin(): String {
+            return try {
+                prefs.getString(KEY_SAVED_LOGIN, "") ?: ""
+            } catch (e: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun clearLogin() {
+            try {
+                prefs.edit().remove(KEY_SAVED_LOGIN).apply()
+            } catch (e: Exception) {
+                // Never let a bridge call crash the POS.
+            }
+        }
     }
 
     companion object {
@@ -1061,6 +1099,9 @@ class MainActivity : AppCompatActivity() {
         // change heals to the same till — never a stranger's till.
         private const val KEY_TILL_ID = "till_id"
         private const val KEY_BATTERY_ASKED = "battery_exemption_asked"
+        // The remembered sign-in payload (owner, Dec 3 2026) —
+        // written/read only by the POS login page via the bridge.
+        private const val KEY_SAVED_LOGIN = "saved_login"
         private const val DEFAULT_PORT = 3000
         // Watchdog cadence (owner, Dec 3 2026): probe the saved
         // till every 15 s while the POS page is loaded.
