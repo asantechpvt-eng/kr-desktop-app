@@ -975,7 +975,13 @@ fn start_node(app: &AppHandle, state: &State<AppState>) -> Result<(), String> {
     let backup_dir = data_dir(app).join("backups");
     let _ = std::fs::create_dir_all(&backup_dir);
     let pos_server_dir = resource(app, "pos-server/apps/app");
-    let log_file = std::fs::File::create(data_dir(app).join("node-server.log"))
+    // Append, never truncate (owner, Dec 3 2026): a supervisor
+    // restart must not wipe the crash evidence of the previous
+    // Node run — node-server.log is what the owner sends us.
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(data_dir(app).join("node-server.log"))
         .map_err(|e| format!("node log file: {e}"))?;
     let log_err = log_file
         .try_clone()

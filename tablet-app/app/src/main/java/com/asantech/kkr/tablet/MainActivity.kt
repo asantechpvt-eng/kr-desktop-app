@@ -109,6 +109,84 @@ class MainActivity : AppCompatActivity() {
     /** Guards against overlapping background probe/discovery rounds. */
     private var roundInFlight = false
 
+    /**
+     * Background watchdog (owner, Dec 3 2026: "Kisi soort b
+     * connection ni tootna chahe tab ka" — the connection must
+     * not break in ANY case, no manual step ever). The retry
+     * loop above only runs after a main-frame load error or on
+     * a native screen; a POS page sitting loaded while the
+     * router gives the till a NEW IP never errors a main-frame
+     * load, so nothing re-ran discovery and the page retried
+     * the dead address forever until a human tapped Connect.
+     * The watchdog closes that hole: while the page is loaded
+     * it probes the saved till every 15 s; only when the saved
+     * address stops answering AND discovery finds OUR till
+     * (same install-id) at a different address does it act —
+     * save the new address, carry the login cookie over, and
+     * reload the page the user was on. Same address or no
+     * answer = do nothing (the page's own socket/polling
+     * self-heals same-IP drops; a stranger's till is never
+     * followed). Zero manual steps in every case.
+     */
+    private var watchdogInFlight = false
+
+    private val watchdogTick = object : Runnable {
+        override fun run() {
+            // The retry loop owns recovery while it runs or a
+            // native screen is up; the watchdog only guards the
+            // loaded-page case.
+            if (!retrying && !loadHadError &&
+                errorLayout.visibility != View.VISIBLE &&
+                setupLayout.visibility != View.VISIBLE
+            ) {
+                runWatchdogRound()
+            }
+            handler.postDelayed(this, WATCHDOG_DELAY_MS)
+        }
+    }
+
+    private fun runWatchdogRound() {
+        if (watchdogInFlight || roundInFlight) return
+        val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
+        if (host.isEmpty()) return
+        val port = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
+        watchdogInFlight = true
+        Thread {
+            val reachable = probeTill(host, port)
+            val found = if (reachable) null else discoverTill()
+            runOnUiThread {
+                watchdogInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (reachable || found == null) return@runOnUiThread
+                if (found.first == host) return@runOnUiThread
+                // The till's IP changed while the page sat
+                // loaded: adopt the new address (identity
+                // already verified inside discoverTill), carry
+                // the login over, land back on the same page.
+                val editor = prefs.edit()
+                    .putString(KEY_TILL_HOST, found.first)
+                    .putInt(KEY_TILL_PORT, found.second)
+                found.third?.takeIf { it.isNotEmpty() }?.let {
+                    editor.putString(KEY_TILL_ID, it)
+                }
+                editor.apply()
+                migrateCookies(
+                    "http://$host:$port",
+                    "http://${found.first}:${found.second}"
+                )
+                val restored = lastUrl?.replaceFirst(
+                    "http://$host:$port",
+                    "http://${found.first}:${found.second}"
+                )
+                if (!restored.isNullOrEmpty() && restored != lastUrl) {
+                    loadPosUrl(restored)
+                } else {
+                    loadPos(found.first, found.second, restore = false)
+                }
+            }
+        }.start()
+    }
+
     /** Fires the moment a network returns — instant reconnect trigger. */
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -268,6 +346,19 @@ class MainActivity : AppCompatActivity() {
             loadPos(saved, prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT), restore = false)
         }
 
+        // Background watchdog (owner, Dec 3 2026): guards the
+        // loaded-page case the retry loop cannot see (till IP
+        // change while the page sits loaded). Runs for the
+        // process lifetime; skips itself while the retry loop
+        // or a native screen owns recovery.
+        handler.postDelayed(watchdogTick, WATCHDOG_DELAY_MS)
+
+        // Battery-optimization exemption (owner, Dec 3 2026):
+        // aggressive OEM battery savers can kill even a
+        // foreground service. Ask ONCE (system dialog); after
+        // that the keep-alive locks hold on every ROM.
+        requestBatteryExemptionOnce()
+
         UpdateChecker.check(this, manual = false)
     }
 
@@ -296,8 +387,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        // Persist login cookies NOW (owner, Dec 3 2026): if
+        // Android kills the process while locked, the session
+        // cookie must already be on disk — reopening the app
+        // then lands signed-in, never on a login form.
+        try {
+            CookieManager.getInstance().flush()
+        } catch (e: Exception) {
+            // ignore
+        }
+    }
+
+    /**
+     * Ask once for the battery-optimization exemption so OEM
+     * battery savers cannot kill the keep-alive service. The
+     * system dialog is shown at most once per install; if the
+     * exemption is already granted nothing is shown.
+     */
+    private fun requestBatteryExemptionOnce() {
+        try {
+            if (prefs.getBoolean(KEY_BATTERY_ASKED, false)) return
+            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                prefs.edit().putBoolean(KEY_BATTERY_ASKED, true).apply()
+                return
+            }
+            prefs.edit().putBoolean(KEY_BATTERY_ASKED, true).apply()
+            val intent = android.content.Intent(
+                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                android.net.Uri.parse("package:$packageName")
+            )
+            startActivity(intent)
+        } catch (e: Exception) {
+            // Never let the exemption request crash the POS.
+        }
+    }
+
     override fun onDestroy() {
         stopRetryLoop()
+        handler.removeCallbacks(watchdogTick)
         try {
             val cb = networkCallback
             if (cb != null) {
@@ -824,7 +954,11 @@ class MainActivity : AppCompatActivity() {
         // discovery only follows replies carrying THIS id, so an IP
         // change heals to the same till — never a stranger's till.
         private const val KEY_TILL_ID = "till_id"
+        private const val KEY_BATTERY_ASKED = "battery_exemption_asked"
         private const val DEFAULT_PORT = 3000
+        // Watchdog cadence (owner, Dec 3 2026): probe the saved
+        // till every 15 s while the POS page is loaded.
+        private const val WATCHDOG_DELAY_MS = 15000L
         // Owner, Nov 28: "signal aty e foran 1 second m connect" —
         // probe every second (rounds never overlap: roundInFlight).
         private const val RETRY_DELAY_MS = 1000L

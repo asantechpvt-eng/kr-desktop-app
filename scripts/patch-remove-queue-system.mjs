@@ -2418,7 +2418,14 @@ import { useBusinessDayStart } from "@/lib/business-day-client";
     }
   }, [load, period]);
   useEffect(() => {
-    if (connectedNow) void completePendingDemand();
+    if (connectedNow) {
+      // Desktop (owner, Dec 3 2026): the connection healed —
+      // the "Mobile Connect Nahi Hai" popup must close by
+      // itself too, never wait for a tap while the demand
+      // already auto-sent behind it.
+      setShowDemandConnectPrompt(false);
+      void completePendingDemand();
+    }
   }, [connectedNow, completePendingDemand]);
 
   async function submitDemand(e: React.FormEvent) {`,

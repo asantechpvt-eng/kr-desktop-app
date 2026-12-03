@@ -92,14 +92,20 @@ const EDITS = [
     `        // Desktop (owner, Nov 29 2026): Connected must reflect
         // the REAL connection — a mere page load never fakes
         // it. In the tablet app the saved till pairing gates
-        // it (an older app without the check = not connected).
+        // it (an older app without the check counts as saved —
+        // owner, Dec 3 2026: a stale APK must never strand the
+        // tablet on a QR re-scan when a till IS saved).
         // In a plain browser there is no pairing to save:
         // opening the till page IS the connection, and the
         // reachability proof (realtimeStatus below) gates —
         // a cached page with the till down never shows
         // Connected.
         setSavedConnection(
-          bridge ? Boolean(bridge.hasSavedConnection?.()) : true,
+          bridge
+            ? typeof bridge.hasSavedConnection === "function"
+              ? Boolean(bridge.hasSavedConnection())
+              : true
+            : true,
         );`,
     1,
   ],
@@ -143,13 +149,19 @@ const EDITS = [
     `        // Desktop (owner, Nov 29 2026): Connected must reflect
         // the REAL connection — a mere page load never fakes
         // it. In the tablet app the saved till pairing gates
-        // it (an older app without the check = not connected).
+        // it (an older app without the check counts as saved —
+        // owner, Dec 3 2026: a stale APK must never strand the
+        // tablet on a QR re-scan when a till IS saved).
         // In a plain browser there is no pairing to save:
         // opening the till page IS the connection, and the
         // /api/me reachability probe below gates — a cached
         // page with the till down never shows Connected.
         setSavedConnection(
-          bridge ? Boolean(bridge.hasSavedConnection?.()) : true,
+          bridge
+            ? typeof bridge.hasSavedConnection === "function"
+              ? Boolean(bridge.hasSavedConnection())
+              : true
+            : true,
         );`,
     1,
   ],

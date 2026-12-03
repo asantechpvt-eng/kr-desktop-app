@@ -1058,8 +1058,11 @@ const EDITS = [
     let alive = true;
     const probe = async () => {
       try {
-        await fetch("/api/me", { method: "GET", cache: "no-store" });
-        if (alive) setTillReachable(true);
+        const res = await fetch("/api/me", { method: "GET", cache: "no-store" });
+        // Desktop (owner, Dec 3 2026): only a real OK answer
+        // counts as reachable — a 401/500 from a half-up till
+        // must never paint "Connected".
+        if (alive) setTillReachable(res.ok);
       } catch {
         if (alive) setTillReachable(false);
       }

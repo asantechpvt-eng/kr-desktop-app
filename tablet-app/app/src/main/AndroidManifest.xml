@@ -25,6 +25,16 @@
          and hands it to the system installer. On Android 8+ the
          user grants "install unknown apps" once for this app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Permanent connection (owner, Dec 3 2026: the connection
+         must not break in ANY case, no manual step): after the
+         tablet reboots or the app updates, BootReceiver brings
+         the keep-alive service and the POS back by itself
+         (full-screen-intent notification opens the app). The
+         battery exemption is requested once so OEM battery
+         savers cannot kill the keep-alive service. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="true"
@@ -51,6 +61,18 @@
             android:name=".KeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Brings the POS back by itself after a tablet reboot
+             or an app update (owner, Dec 3 2026). -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Serves the downloaded update APK to the system installer. -->
         <provider
