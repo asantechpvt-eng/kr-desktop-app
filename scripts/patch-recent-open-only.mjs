@@ -30,9 +30,11 @@
 // 3. Tablet — lib/waiter-logic.ts gains isOpenWaiterOrder
 //    (kind !== "paid" && kind !== "closed", via the shared
 //    waiterOrderState authority); WaiterApp's Recent strip
-//    guards + slices on the filtered list. The full My orders
-//    section below renders mergedHistory unfiltered, exactly
-//    as before.
+//    guards + slices on the filtered list. The strip's source
+//    is todayHistory since the Dec 3 2026 day-scope change
+//    (POS waiter-day-filter) — desktop strip = today + open.
+//    The full My orders section below renders todayHistory
+//    unfiltered by state, exactly as the web build does.
 //
 // Strip behaviour otherwise identical: Numpad 4/6 selection,
 // ring highlight, click-to-open, empty text. No paid fallback.
@@ -261,14 +263,14 @@ export function isOpenWaiterOrder(order: {
   ],
   [
     waiterFile,
-    `          {mergedHistory.length > 0 && (`,
-    `          {mergedHistory.filter(isOpenWaiterOrder).length > 0 && (`,
+    `          {todayHistory.length > 0 && (`,
+    `          {todayHistory.filter(isOpenWaiterOrder).length > 0 && (`,
     1,
   ],
   [
     waiterFile,
-    `                {mergedHistory.slice(0, 8).map((row) => {`,
-    `                {mergedHistory.filter(isOpenWaiterOrder).slice(0, 8).map((row) => {`,
+    `                {todayHistory.slice(0, 8).map((row) => {`,
+    `                {todayHistory.filter(isOpenWaiterOrder).slice(0, 8).map((row) => {`,
     1,
   ],
 ];
