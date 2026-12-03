@@ -473,6 +473,17 @@ jobs:
           node scripts/patch-app-mode.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-app-mode.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Candela form density (owner, Dec 3 2026): back-office
+      # data-entry forms get the retail Candela scale (30px
+      # fields, 12px labels, compact panels/tables). Till and
+      # touch order-taking surfaces untouched. Runs last —
+      # anchors on the post-patch AppShell/ui tokens.
+      - name: Patch POS Candela form design for desktop
+        id: patch_forms_candela
+        run: |
+          node scripts/patch-forms-candela-design.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-forms-candela.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
