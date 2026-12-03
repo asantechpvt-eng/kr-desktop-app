@@ -47,6 +47,20 @@
 //      reset + backup + month-closing cards also live on
 //      their own page — the /printers pattern. Owner +
 //      manager reach the same cards in Settings as before.
+//   7. Stock Zero (owner order, Dec 3 2026: "stock 0 krny ka
+//      setting reset mn option ho manager k pas owner k pas"):
+//      POST /api/desktop/stock-zero (preview + zero) + a
+//      DesktopStockZeroCard on Settings and the /data-reset
+//      page. Sets EVERY current stock quantity to 0 — the
+//      ingredient ledger (Store + every section slice) and
+//      every pool balance — by posting one 'adjustment'
+//      movement per nonzero slice and one ADJUST pool
+//      transaction per nonzero balance, so history and orders
+//      stay and every stock screen reads 0. OWNER + MANAGER
+//      only (STOCK_ZERO_ROLES — narrower than Data Reset by
+//      the owner's word); typed ZERO + own PIN; pg_dump
+//      backup first; logged in data_reset_log
+//      (categories ['stock_zero']) + audit_log.
 //
 // Closed-month lock: a day/range reset overlapping a closed
 // month is REFUSED; an "Everything" reset wipes everything
@@ -76,6 +90,8 @@ const backupCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopB
 const rolesLibFile = join(posRepo, "apps", "app", "lib", "desktop-data-reset-roles.ts");
 const dataResetPageFile = join(posRepo, "apps", "app", "app", "data-reset", "page.tsx");
 const appShellFile = join(posRepo, "apps", "app", "app", "components", "AppShell.tsx");
+const stockZeroRouteFile = join(posRepo, "apps", "app", "app", "api", "desktop", "stock-zero", "route.ts");
+const stockZeroCardFile = join(posRepo, "apps", "app", "app", "settings", "DesktopStockZeroCard.tsx");
 
 const ROLES_LIB = `// Desktop Data Reset roles (owner order, Nov 30 2026: "manager
 // k pas or cashier k pas dono pas order reset ka option hona
@@ -115,6 +131,13 @@ export const MONTH_CLOSING_ROLES = [
   "manager",
   "cashier",
 ] as const;
+
+// Stock Zero (owner order, Dec 3 2026: "stock 0 krny ka setting
+// reset mn option ho manager k pas owner k pas" — the option to
+// set stock to zero, with the manager and the owner). OWNER +
+// MANAGER only — deliberately narrower than DATA_RESET_ROLES:
+// the supervisor and the cashier never see or use it.
+export const STOCK_ZERO_ROLES = ["owner", "manager"] as const;
 `;
 
 const DATA_RESET_PAGE = `import { redirect } from "next/navigation";
@@ -124,6 +147,7 @@ import { DATA_RESET_ROLES } from "@/lib/desktop-data-reset-roles";
 import DesktopDataResetCard from "../settings/DesktopDataResetCard";
 import DesktopBackupCard from "../settings/DesktopBackupCard";
 import DesktopMonthClosingCard from "../settings/DesktopMonthClosingCard";
+import DesktopStockZeroCard from "../settings/DesktopStockZeroCard";
 
 export const dynamic = "force-dynamic";
 
@@ -159,6 +183,7 @@ export default async function DataResetPage() {
       <DesktopDataResetCard role={role} />
       <DesktopBackupCard role={role} />
       <DesktopMonthClosingCard role={role} />
+      <DesktopStockZeroCard role={role} />
     </main>
   );
 }
@@ -721,6 +746,356 @@ export async function POST(req: Request) {
     backupFile,
     protectedMonths: range.kind === "total" ? closedMonths : [],
   });
+}
+`;
+
+const STOCK_ZERO_ROUTE = `import { NextResponse } from "next/server";
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { withTenant } from "@asantech/db";
+import {
+  audit,
+  badRequest,
+  readJson,
+  requireRole,
+  requireSession,
+  unauthorized,
+} from "@/lib/api";
+import { verifyOwnPin } from "@/lib/pin";
+import { checkLowStockAfterChange } from "@/lib/low-stock-notify";
+import { STOCK_ZERO_ROLES } from "@/lib/desktop-data-reset-roles";
+
+export const dynamic = "force-dynamic";
+
+// Desktop-only Stock Zero (owner order, Dec 3 2026: "stock 0
+// krny ka setting reset mn option ho manager k pas owner k
+// pas"). POST { action: "preview" | "zero", confirm?: "ZERO",
+// pin?: string }
+//
+// Sets EVERY current stock quantity to 0 — the ingredient
+// ledger (the Store slice AND every section slice) and every
+// pool balance — WITHOUT deleting history: one 'adjustment'
+// movement per nonzero ledger slice and one ADJUST pool
+// transaction per nonzero balance, all in one transaction.
+// Current stock is SUM(qty_delta) per branch + ingredient +
+// section (008), so after the adjustments every stock screen
+// (till, sections, reports) reads 0; pool_balances are set to
+// 0 with their audit rows, so the pool <-> ingredient pair
+// still agrees (both sides land on 0). Order/sales data is
+// never touched.
+//
+// Safety contract (mirrors Data Reset):
+//   * STOCK_ZERO_ROLES only (owner + manager — narrower than
+//     Data Reset by the owner's word), API + UI.
+//   * "zero" needs the typed ZERO confirmation and the acting
+//     user's OWN PIN (verifyOwnPin). Preview needs neither.
+//   * A pg_dump backup is taken BEFORE anything is written;
+//     if the backup fails, nothing runs. Last 7 kept.
+//   * Recorded in data_reset_log (categories ['stock_zero'])
+//     + audit_log. The zeroing is verified inside the same
+//     transaction — if any balance survives, everything rolls
+//     back.
+// Injected at build time by scripts/patch-data-reset.mjs
+// (kr-desktop-app repo). Live never carries this route.
+
+const execFileAsync = promisify(execFile);
+const BACKUP_PREFIX = "kkr-desktop-stockzero-";
+const KEEP_BACKUPS = 7;
+const ZERO_NOTE = "Stock Zero — all stock set to 0 (Data Reset)";
+
+function resolvePgDump(): string {
+  const exe = process.platform === "win32" ? "pg_dump.exe" : "pg_dump";
+  const candidates: string[] = [];
+  if (process.env.DESKTOP_PG_BIN) {
+    candidates.push(path.join(process.env.DESKTOP_PG_BIN, exe));
+  }
+  candidates.push(
+    path.join(process.cwd(), "..", "..", "..", "postgres", "bin", exe),
+  );
+  candidates.push(exe);
+  for (const c of candidates) {
+    if (c === exe || existsSync(c)) return c;
+  }
+  return exe;
+}
+
+async function runBackup(): Promise<string> {
+  const dir =
+    process.env.DESKTOP_BACKUP_DIR || path.join(process.cwd(), "backups");
+  await mkdir(dir, { recursive: true });
+  const stamp = new Date()
+    .toISOString()
+    .replace(/[:.]/g, "-")
+    .replace("T", "_")
+    .replace("Z", "");
+  const file = path.join(dir, BACKUP_PREFIX + stamp + ".dump");
+  const rawUrl = process.env.DATABASE_URL || process.env.DATABASE_URL_APP;
+  if (!rawUrl) throw new Error("database URL is not configured");
+  const url = new URL(rawUrl);
+  await execFileAsync(
+    resolvePgDump(),
+    [
+      "-h",
+      url.hostname,
+      "-p",
+      url.port || "5432",
+      "-U",
+      decodeURIComponent(url.username),
+      "-d",
+      url.pathname.replace(/^\\//, ""),
+      "-F",
+      "c",
+      "-f",
+      file,
+    ],
+    {
+      env: {
+        ...process.env,
+        PGPASSWORD: decodeURIComponent(url.password),
+      },
+      timeout: 180_000,
+    },
+  );
+  const st = await stat(file);
+  if (!st.size) throw new Error("backup file came out empty");
+  const files = (await readdir(dir))
+    .filter((f) => f.startsWith(BACKUP_PREFIX) && f.endsWith(".dump"))
+    .sort();
+  const excess = files.slice(0, Math.max(0, files.length - KEEP_BACKUPS));
+  for (const f of excess) {
+    await rm(path.join(dir, f), { force: true });
+  }
+  return path.basename(file);
+}
+
+type Client = {
+  query: (
+    sql: string,
+    params?: unknown[],
+  ) => Promise<{ rows: Record<string, unknown>[]; rowCount: number | null }>;
+};
+
+// One nonzero ledger slice: a (branch, ingredient, section)
+// balance. The Store is the section_id IS NULL slice.
+const SLICE_SQL =
+  "SELECT branch_id, ingredient_id, section_id, SUM(qty_delta) AS bal " +
+  "FROM stock_movements GROUP BY branch_id, ingredient_id, section_id " +
+  "HAVING SUM(qty_delta) <> 0";
+
+interface StockPreview {
+  ingredientSlices: number;
+  ingredients: number;
+  ingredientTotals: { unit: string; total: string }[];
+  poolItems: number;
+  pools: number;
+  poolTotals: { unit: string; total: string }[];
+}
+
+async function previewStock(client: Client): Promise<StockPreview> {
+  const slices = await client.query(
+    "SELECT count(*)::int AS slices, " +
+      "count(DISTINCT ingredient_id)::int AS ingredients FROM (" +
+      SLICE_SQL +
+      ") s",
+  );
+  const ingTotals = await client.query(
+    "SELECT CASE WHEN i.unit IN ('g','kg') THEN 'g' " +
+      "WHEN i.unit IN ('ml','l') THEN 'ml' ELSE 'pcs' END AS unit, " +
+      "SUM(s.bal)::text AS total FROM (" +
+      SLICE_SQL +
+      ") s JOIN ingredients i ON i.id = s.ingredient_id GROUP BY 1 ORDER BY 1",
+  );
+  const pools = await client.query(
+    "SELECT count(*)::int AS items, count(DISTINCT pool_id)::int AS pools " +
+      "FROM pool_balances WHERE quantity <> 0",
+  );
+  const poolTotals = await client.query(
+    "SELECT p.unit AS unit, SUM(b.quantity)::text AS total " +
+      "FROM pool_balances b JOIN stock_pools p ON p.id = b.pool_id " +
+      "WHERE b.quantity <> 0 GROUP BY 1 ORDER BY 1",
+  );
+  return {
+    ingredientSlices: Number(slices.rows[0]?.slices ?? 0),
+    ingredients: Number(slices.rows[0]?.ingredients ?? 0),
+    ingredientTotals: ingTotals.rows.map((r) => ({
+      unit: String(r.unit ?? ""),
+      total: String(r.total ?? "0"),
+    })),
+    poolItems: Number(pools.rows[0]?.items ?? 0),
+    pools: Number(pools.rows[0]?.pools ?? 0),
+    poolTotals: poolTotals.rows.map((r) => ({
+      unit: String(r.unit ?? ""),
+      total: String(r.total ?? "0"),
+    })),
+  };
+}
+
+export async function POST(req: Request) {
+  const session = await requireSession();
+  if (!session) return unauthorized();
+  const denied = await requireRole(session, [...STOCK_ZERO_ROLES]);
+  if (denied) return denied;
+
+  const body = await readJson(req);
+  if (!body) return badRequest("Invalid JSON body");
+  const action = body.action;
+  if (action !== "preview" && action !== "zero") {
+    return badRequest("action must be preview or zero");
+  }
+  let pin: string | null = null;
+  if (action === "zero") {
+    if (body.confirm !== "ZERO") {
+      return badRequest("Type ZERO to confirm");
+    }
+    if (typeof body.pin !== "string" || !/^\\d{4,6}$/.test(body.pin)) {
+      return badRequest("Enter your PIN to confirm");
+    }
+    pin = body.pin;
+  }
+
+  // "zero" needs the acting user's OWN PIN (mirrors Data
+  // Reset). Checked before anything else runs.
+  if (action === "zero") {
+    const approver = await withTenant(session.tenantId, (client) =>
+      verifyOwnPin(client, session.userId, pin as string),
+    );
+    if (!approver) {
+      return NextResponse.json({ error: "Incorrect PIN" }, { status: 401 });
+    }
+  }
+
+  if (action === "preview") {
+    const preview = await withTenant(session.tenantId, (client) =>
+      previewStock(client as unknown as Client),
+    );
+    return NextResponse.json({ ok: true, ...preview });
+  }
+
+  // Zero: backup FIRST. If the backup fails, nothing is written.
+  let backupFile: string;
+  try {
+    backupFile = await runBackup();
+  } catch (e) {
+    return NextResponse.json(
+      {
+        error:
+          "Backup failed, so Stock Zero was NOT run: " +
+          (e instanceof Error ? e.message : String(e)),
+        code: "BACKUP_FAILED",
+      },
+      { status: 500 },
+    );
+  }
+
+  const result = await withTenant(session.tenantId, async (client) => {
+    const c = client as unknown as Client;
+    const before = await previewStock(c);
+    const idsRes = await c.query(
+      "SELECT DISTINCT ingredient_id FROM (" + SLICE_SQL + ") s",
+    );
+    const ingredientIds = idsRes.rows.map((r) => String(r.ingredient_id));
+
+    // Ingredient ledger: one 'adjustment' movement per nonzero
+    // slice, valued at the ingredient's standing milli rate —
+    // the same single rounding recordManualMovement makes
+    // (movementValueMilliPaisa: sign * round(|qty| * milli /
+    // 1000)). Computed in SQL so the numeric sums stay exact.
+    const mov = await c.query(
+      "INSERT INTO stock_movements " +
+        "(tenant_id, branch_id, ingredient_id, kind, qty_delta, " +
+        "unit_cost_paisa, value_paisa, note, created_by, section_id) " +
+        "SELECT $1, s.branch_id, s.ingredient_id, 'adjustment', -s.bal, " +
+        "i.cost_per_unit_paisa, " +
+        "(CASE WHEN s.bal > 0 THEN -1 ELSE 1 END) * " +
+        "ROUND(ABS(s.bal) * i.cost_rate_milli_paisa / 1000)::int, " +
+        "$2, $3, s.section_id " +
+        "FROM (" + SLICE_SQL + ") s " +
+        "JOIN ingredients i ON i.id = s.ingredient_id",
+      [session.tenantId, ZERO_NOTE, session.userId],
+    );
+    // Pools: one ADJUST audit row per nonzero balance (stock
+    // leaves to ADJUST, or comes back from STORE when the
+    // balance was negative), then the balance itself to 0 —
+    // avg_rate kept, exactly like applyDeduct.
+    const poolTx = await c.query(
+      "INSERT INTO pool_transactions " +
+        "(tenant_id, pool_id, item_id, type, quantity, rate, total_value, " +
+        "from_location, to_location, by_user, notes) " +
+        "SELECT tenant_id, pool_id, item_id, 'ADJUST', ABS(quantity), " +
+        "avg_rate, ROUND(ABS(quantity) * avg_rate, 2), " +
+        "CASE WHEN quantity > 0 THEN 'POOL' ELSE 'STORE' END, " +
+        "CASE WHEN quantity > 0 THEN 'ADJUST' ELSE 'POOL' END, " +
+        "$1, $2 FROM pool_balances WHERE quantity <> 0",
+      [session.userId, ZERO_NOTE],
+    );
+    await c.query(
+      "UPDATE pool_balances SET quantity = 0, total_value = 0, " +
+        "updated_at = now() WHERE quantity <> 0",
+    );
+
+    // Verify inside the same transaction: nothing may survive.
+    const leftSlices = await c.query(
+      "SELECT count(*)::int AS n FROM (" + SLICE_SQL + ") s",
+    );
+    const leftPools = await c.query(
+      "SELECT count(*)::int AS n FROM pool_balances WHERE quantity <> 0",
+    );
+    if (
+      Number(leftSlices.rows[0]?.n ?? 0) !== 0 ||
+      Number(leftPools.rows[0]?.n ?? 0) !== 0
+    ) {
+      throw new Error("Stock Zero verification failed — rolled back");
+    }
+
+    // Keep the low-stock alerts honest after the change (the
+    // same hook every manual movement runs; savepoint-guarded
+    // inside, it can never fail the write).
+    if (ingredientIds.length > 0) {
+      await checkLowStockAfterChange(client, session.tenantId, ingredientIds);
+    }
+
+    const nameRes = await c.query(
+      "SELECT full_name FROM users WHERE id = $1",
+      [session.userId],
+    );
+    const actorName =
+      nameRes.rows[0]?.full_name != null
+        ? String(nameRes.rows[0].full_name)
+        : null;
+    const zeroed = {
+      ingredient_slices_zeroed: before.ingredientSlices,
+      ingredients_zeroed: before.ingredients,
+      stock_movements_written: mov.rowCount ?? 0,
+      pool_items_zeroed: before.poolItems,
+      pools_zeroed: before.pools,
+      pool_transactions_written: poolTx.rowCount ?? 0,
+    };
+    await c.query(
+      "INSERT INTO data_reset_log (tenant_id, actor_user_id, actor_name, categories, range_kind, range_from, range_to, deleted_counts, backup_file, protected_months) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+      [
+        session.tenantId,
+        session.userId,
+        actorName,
+        ["stock_zero"],
+        "total",
+        null,
+        null,
+        JSON.stringify(zeroed),
+        backupFile,
+        [],
+      ],
+    );
+    await audit(client, session, "desktop.stock_zero", "tenant", session.tenantId, {
+      ...zeroed,
+      backupFile,
+    });
+    return zeroed;
+  });
+
+  return NextResponse.json({ ok: true, zeroed: result, backupFile });
 }
 `;
 
@@ -1472,6 +1847,256 @@ export default function DesktopDataResetCard({
               {result.protectedMonths.join(", ")}
             </p>
           )}
+        </div>
+      )}
+
+      {msg && <p className="mt-3 text-sm font-medium text-red-400">{msg}</p>}
+    </section>
+  );
+}
+`;
+
+const STOCK_ZERO_CARD = `"use client";
+
+// Desktop app only (KKR Desktop POS shell): Stock Zero card in
+// Settings + on the /data-reset page (owner order, Dec 3 2026:
+// "stock 0 krny ka setting reset mn option ho manager k pas
+// owner k pas"). Sets ALL current stock quantities to 0 —
+// every ingredient (store + sections) and every pool — while
+// history and orders stay. Preview first, then type ZERO +
+// own PIN; a full backup is taken before anything changes.
+// STOCK_ZERO_ROLES only (owner + manager); renders nothing in
+// a normal browser. Injected at build time by
+// scripts/patch-data-reset.mjs (kr-desktop-app repo).
+
+import { useEffect, useState } from "react";
+import { STOCK_ZERO_ROLES } from "@/lib/desktop-data-reset-roles";
+
+interface StockPreview {
+  ingredientSlices: number;
+  ingredients: number;
+  ingredientTotals: { unit: string; total: string }[];
+  poolItems: number;
+  pools: number;
+  poolTotals: { unit: string; total: string }[];
+}
+
+interface ZeroResult {
+  zeroed: {
+    ingredient_slices_zeroed: number;
+    ingredients_zeroed: number;
+    pool_items_zeroed: number;
+    pools_zeroed: number;
+  };
+  backupFile: string;
+}
+
+function qty(total: string): string {
+  const n = Number(total);
+  if (!Number.isFinite(n)) return total;
+  return n.toLocaleString("en-PK", { maximumFractionDigits: 3 });
+}
+
+export default function DesktopStockZeroCard({
+  role,
+}: {
+  role: string | null;
+}) {
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [preview, setPreview] = useState<StockPreview | null>(null);
+  const [confirmChecked, setConfirmChecked] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [result, setResult] = useState<ZeroResult | null>(null);
+
+  useEffect(() => {
+    setIsDesktop(
+      Boolean((window as unknown as { __TAURI__?: unknown }).__TAURI__),
+    );
+  }, []);
+
+  if (
+    !isDesktop ||
+    role === null ||
+    !(STOCK_ZERO_ROLES as readonly string[]).includes(role)
+  ) {
+    return null;
+  }
+
+  const call = async (action: "preview" | "zero") => {
+    if (busy) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await fetch("/api/desktop/stock-zero", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          action === "zero"
+            ? { action, confirm: confirmText, pin }
+            : { action },
+        ),
+      });
+      const data = (await res.json().catch(() => ({}))) as Record<
+        string,
+        unknown
+      >;
+      if (!res.ok) {
+        setMsg(String(data.error || "Something went wrong. Please try again."));
+        return;
+      }
+      if (action === "preview") {
+        setPreview(data as unknown as StockPreview);
+        setResult(null);
+      } else {
+        setResult(data as unknown as ZeroResult);
+        setPreview(null);
+        setConfirmChecked(false);
+        setConfirmText("");
+      }
+    } catch {
+      setMsg("Could not reach the till server. Please try again.");
+    } finally {
+      setBusy(false);
+      if (action === "zero") setPin("");
+    }
+  };
+
+  const alreadyZero =
+    preview !== null &&
+    preview.ingredientSlices === 0 &&
+    preview.poolItems === 0;
+
+  return (
+    <section
+      id="desktop-stock-zero"
+      className="panel-sheen rounded-2xl border border-line bg-gradient-to-b from-raised/45 via-panel/95 to-panel p-5 shadow-xl"
+    >
+      <h2 className="mb-1 text-[15px] font-semibold tracking-tight text-ink">
+        Stock Zero
+      </h2>
+      <p className="mb-3 text-sm text-muted">
+        Set ALL stock to 0 — every ingredient (store and sections) and every
+        pool. Orders and history stay; only the current quantities become 0.
+        A full backup is taken first.
+      </p>
+
+      <button
+        type="button"
+        onClick={() => void call("preview")}
+        disabled={busy}
+        className="rounded-lg border border-line px-5 py-2.5 text-sm font-semibold text-ink transition hover:bg-raised disabled:opacity-50"
+      >
+        Preview
+      </button>
+
+      {preview && (
+        <div className="mt-4 rounded-lg border border-line bg-panel p-4">
+          {alreadyZero ? (
+            <p className="text-sm font-bold text-emerald-400">
+              All stock is already 0.
+            </p>
+          ) : (
+            <>
+              <p className="mb-2 text-sm font-bold text-ink">
+                Confirm — this stock will become 0:
+              </p>
+              <ul className="space-y-1 text-sm text-muted">
+                <li>
+                  {preview.ingredients.toLocaleString("en-PK")} ingredients (
+                  {preview.ingredientSlices.toLocaleString("en-PK")} store /
+                  section balances)
+                </li>
+                {preview.ingredientTotals.map((t) => (
+                  <li key={"ing-" + t.unit}>
+                    Total now: {qty(t.total)} {t.unit}
+                  </li>
+                ))}
+                <li>
+                  {preview.poolItems.toLocaleString("en-PK")} pool items in{" "}
+                  {preview.pools.toLocaleString("en-PK")} pools
+                </li>
+                {preview.poolTotals.map((t) => (
+                  <li key={"pool-" + t.unit}>
+                    Pool total now: {qty(t.total)} {t.unit}
+                  </li>
+                ))}
+              </ul>
+              <label className="mt-3 flex cursor-pointer items-start gap-2 text-sm font-semibold text-ink">
+                <input
+                  type="checkbox"
+                  checked={confirmChecked}
+                  onChange={(e) => setConfirmChecked(e.target.checked)}
+                  className="mt-0.5 h-4 w-4"
+                />
+                I understand all current stock quantities will become 0. A
+                full backup is taken first.
+              </label>
+              <div className="mt-3 flex flex-wrap items-end gap-3">
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-ink">
+                    Type ZERO to confirm
+                  </span>
+                  <input
+                    value={confirmText}
+                    onChange={(e) => setConfirmText(e.target.value)}
+                    placeholder="ZERO"
+                    autoComplete="off"
+                    aria-label="Type ZERO to confirm"
+                    className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-sm font-semibold text-ink">
+                    Your PIN
+                  </span>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    placeholder="PIN"
+                    autoComplete="off"
+                    aria-label="Your PIN"
+                    className="rounded-lg border border-line bg-panel px-3 py-2.5 text-sm font-semibold text-ink outline-none"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() => void call("zero")}
+                disabled={
+                  busy ||
+                  !confirmChecked ||
+                  confirmText !== "ZERO" ||
+                  !/^\\d{4,6}$/.test(pin)
+                }
+                className="mt-3 rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+              >
+                Set Stock to 0
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {result && (
+        <div className="mt-4 rounded-lg border border-line bg-panel p-4">
+          <p className="mb-2 text-sm font-bold text-emerald-400">
+            Done — all stock is now 0. Backup saved: {result.backupFile}
+          </p>
+          <ul className="space-y-1 text-sm text-muted">
+            <li>
+              {result.zeroed.ingredients_zeroed.toLocaleString("en-PK")}{" "}
+              ingredients set to 0
+            </li>
+            <li>
+              {result.zeroed.pool_items_zeroed.toLocaleString("en-PK")} pool
+              items set to 0
+            </li>
+          </ul>
         </div>
       )}
 
@@ -2769,12 +3394,14 @@ const SETTINGS_IMPORT_ANCHOR = `import DesktopSyncCard from "./DesktopSyncCard";
 const SETTINGS_IMPORT_NEW = `import DesktopSyncCard from "./DesktopSyncCard";
 import DesktopDataResetCard from "./DesktopDataResetCard";
 import DesktopBackupCard from "./DesktopBackupCard";
-import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
+import DesktopMonthClosingCard from "./DesktopMonthClosingCard";
+import DesktopStockZeroCard from "./DesktopStockZeroCard";`;
 const SETTINGS_USE_ANCHOR = `      <DesktopSyncCard />`;
 const SETTINGS_USE_NEW = `      <DesktopSyncCard />
       <DesktopDataResetCard role={role} />
       <DesktopBackupCard role={role} />
-      <DesktopMonthClosingCard role={role} />`;
+      <DesktopMonthClosingCard role={role} />
+      <DesktopStockZeroCard role={role} />`;
 // Incremental wiring for a tree patched by the earlier version
 // of this script (backup card added Nov 29 2026).
 const BACKUP_IMPORT_ANCHOR = `import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
@@ -2783,6 +3410,14 @@ import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
 const BACKUP_USE_ANCHOR = `      <DesktopMonthClosingCard role={role} />`;
 const BACKUP_USE_NEW = `      <DesktopBackupCard role={role} />
       <DesktopMonthClosingCard role={role} />`;
+// Incremental wiring for a tree patched by the earlier version
+// of this script (stock zero card added Dec 3 2026).
+const STOCKZERO_IMPORT_ANCHOR = `import DesktopMonthClosingCard from "./DesktopMonthClosingCard";`;
+const STOCKZERO_IMPORT_NEW = `import DesktopMonthClosingCard from "./DesktopMonthClosingCard";
+import DesktopStockZeroCard from "./DesktopStockZeroCard";`;
+const STOCKZERO_USE_ANCHOR = `      <DesktopMonthClosingCard role={role} />`;
+const STOCKZERO_USE_NEW = `      <DesktopMonthClosingCard role={role} />
+      <DesktopStockZeroCard role={role} />`;
 
 function read(file) {
   try {
@@ -2808,6 +3443,7 @@ let appShell = read(appShellFile);
 
 const settingsDone = settings.includes("DesktopDataResetCard");
 const backupSettingsDone = settings.includes("DesktopBackupCard");
+const settingsStockZeroDone = settings.includes("DesktopStockZeroCard");
 const resetRouteDone = fileDone(resetRouteFile, "desktop.data_reset");
 const monthRouteDone = fileDone(monthRouteFile, "desktop.month_close");
 const resetCardDone = fileDone(resetCardFile, "desktop-data-reset");
@@ -2818,6 +3454,12 @@ const resetCardCurrent = fileDone(resetCardFile, "Orders history only");
 const monthCardDone = fileDone(monthCardFile, "desktop-month-closing");
 const backupRouteDone = fileDone(backupRouteFile, "desktop.backup_create");
 const backupCardDone = fileDone(backupCardFile, "desktop-backup");
+// Stock Zero (owner order, Dec 3 2026): owner + manager only.
+// Files from the older version of this script are ours —
+// overwrite them with the stock-zero versions when the
+// currency markers are missing.
+const stockZeroRouteDone = fileDone(stockZeroRouteFile, "desktop.stock_zero");
+const stockZeroCardDone = fileDone(stockZeroCardFile, "desktop-stock-zero");
 // Roles widening (owner order, Nov 30 2026): manager + cashier
 // get Data Reset too, behind type-RESET + own PIN. Files from
 // the older version of this script are ours — overwrite them
@@ -2831,10 +3473,15 @@ const backupCardDone = fileDone(backupCardFile, "desktop-backup");
 // marker.
 const rolesLibDone = fileDone(rolesLibFile, "DATA_RESET_ROLES");
 const rolesLibCurrent = fileDone(rolesLibFile, "MONTH_CLOSING_ROLES");
+const rolesLibStockZeroCurrent = fileDone(rolesLibFile, "STOCK_ZERO_ROLES");
 const dataResetPageDone = fileDone(dataResetPageFile, "DataResetPage");
 const dataResetPageCurrent = fileDone(
   dataResetPageFile,
   "DesktopMonthClosingCard",
+);
+const dataResetPageStockZeroCurrent = fileDone(
+  dataResetPageFile,
+  "DesktopStockZeroCard",
 );
 const resetRouteCurrent = fileDone(resetRouteFile, "verifyOwnPin");
 const backupRouteCurrent = fileDone(backupRouteFile, "verifyOwnPin");
@@ -2847,6 +3494,7 @@ const appShellDone = appShell.includes('"/data-reset"');
 if (
   settingsDone &&
   backupSettingsDone &&
+  settingsStockZeroDone &&
   resetRouteDone &&
   resetRouteCurrent &&
   monthRouteDone &&
@@ -2860,13 +3508,17 @@ if (
   backupRouteCurrent &&
   backupCardDone &&
   backupCardCurrent &&
+  stockZeroRouteDone &&
+  stockZeroCardDone &&
   rolesLibDone &&
   rolesLibCurrent &&
+  rolesLibStockZeroCurrent &&
   dataResetPageDone &&
   dataResetPageCurrent &&
+  dataResetPageStockZeroCurrent &&
   appShellDone
 ) {
-  console.log("Data reset + month closing + backup patches already present — skipped.");
+  console.log("Data reset + month closing + backup + stock zero patches already present — skipped.");
   process.exit(0);
 }
 for (const [file, done, label] of [
@@ -2876,6 +3528,8 @@ for (const [file, done, label] of [
   [monthCardFile, monthCardDone, "month closing card"],
   [backupRouteFile, backupRouteDone, "backup route"],
   [backupCardFile, backupCardDone, "backup card"],
+  [stockZeroRouteFile, stockZeroRouteDone, "stock zero route"],
+  [stockZeroCardFile, stockZeroCardDone, "stock zero card"],
   [rolesLibFile, rolesLibDone, "data reset roles lib"],
   [dataResetPageFile, dataResetPageDone, "data reset page"],
 ]) {
@@ -2905,6 +3559,20 @@ if (!settingsDone) {
   for (const [name, anchor] of [
     ["Backup import anchor", BACKUP_IMPORT_ANCHOR],
     ["Backup usage anchor", BACKUP_USE_ANCHOR],
+  ]) {
+    const n = count(settings, anchor);
+    if (n !== 1) {
+      console.error(
+        `PATCH FAILED: expected exactly 1 match of the ${name}, found ${n}. Upstream changed — review manually.`,
+      );
+      process.exit(1);
+    }
+  }
+}
+if (settingsDone && !settingsStockZeroDone) {
+  for (const [name, anchor] of [
+    ["Stock zero import anchor", STOCKZERO_IMPORT_ANCHOR],
+    ["Stock zero usage anchor", STOCKZERO_USE_ANCHOR],
   ]) {
     const n = count(settings, anchor);
     if (n !== 1) {
@@ -2956,7 +3624,13 @@ if (!settingsDone) {
   writeFileSync(settingsFile, settings);
   console.log("Backup card wired into Settings page.");
 }
-if (!rolesLibDone || !rolesLibCurrent) {
+if (settingsDone && !settingsStockZeroDone) {
+  settings = settings.replace(STOCKZERO_IMPORT_ANCHOR, STOCKZERO_IMPORT_NEW);
+  settings = settings.replace(STOCKZERO_USE_ANCHOR, STOCKZERO_USE_NEW);
+  writeFileSync(settingsFile, settings);
+  console.log("Stock zero card wired into Settings page.");
+}
+if (!rolesLibDone || !rolesLibCurrent || !rolesLibStockZeroCurrent) {
   mkdirSync(dirname(rolesLibFile), { recursive: true });
   writeFileSync(rolesLibFile, ROLES_LIB);
   console.log("Data reset roles lib written.");
@@ -2988,7 +3662,16 @@ if (!backupCardDone || !backupCardCurrent) {
   writeFileSync(backupCardFile, BACKUP_CARD);
   console.log("DesktopBackupCard.tsx written.");
 }
-if (!dataResetPageDone || !dataResetPageCurrent) {
+if (!stockZeroRouteDone) {
+  mkdirSync(dirname(stockZeroRouteFile), { recursive: true });
+  writeFileSync(stockZeroRouteFile, STOCK_ZERO_ROUTE);
+  console.log("Stock zero API route written.");
+}
+if (!stockZeroCardDone) {
+  writeFileSync(stockZeroCardFile, STOCK_ZERO_CARD);
+  console.log("DesktopStockZeroCard.tsx written.");
+}
+if (!dataResetPageDone || !dataResetPageCurrent || !dataResetPageStockZeroCurrent) {
   mkdirSync(dirname(dataResetPageFile), { recursive: true });
   writeFileSync(dataResetPageFile, DATA_RESET_PAGE);
   console.log("Data reset page written.");
@@ -2999,4 +3682,4 @@ if (!appShellDone) {
   writeFileSync(appShellFile, appShell);
   console.log("Data Reset sidebar entry wired into AppShell.");
 }
-console.log("Data reset + month closing + backup patches done.");
+console.log("Data reset + month closing + backup + stock zero patches done.");
