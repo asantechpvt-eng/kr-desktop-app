@@ -962,6 +962,7 @@ function landSessionOpsDirectModule(ops: SessionOp[]) {
       categoryId: cat && !isLocalId(cat.id) ? cat.id : null,
       categoryName: cat && isLocalId(cat.id) ? cat.name : null,
       sectionId: sectionId || null,
+      supplierId: supplierId || null,
       note: note.trim() || null,
     });`,
         `    const [expenseResult] = await landSessionOpsDirectModule([
@@ -975,6 +976,7 @@ function landSessionOpsDirectModule(ops: SessionOp[]) {
         categoryId: cat && !isLocalId(cat.id) ? cat.id : null,
         categoryName: cat && isLocalId(cat.id) ? cat.name : null,
         sectionId: sectionId || null,
+        supplierId: supplierId || null,
         note: note.trim() || null,
         clientRef: newClientRef(),
         queuedAt: new Date().toISOString(),
@@ -1376,13 +1378,13 @@ async function landKhataOpDirect(
         "khata saved message",
         `        setQueuedMsg(
           kind === "payment"
-            ? \`Wasooli of \${formatPaisa(amountPaisa)} queued while disconnected — it will land on the khata when the till connection returns.\`
-            : \`Due of \${formatPaisa(amountPaisa)} queued while disconnected — it will land on the khata when the till connection returns.\`,
+            ? \`Wasooli of \${formatPaisa(amountPaisa)} queued while disconnected — it will land on the customer ledger when the till connection returns.\`
+            : \`Due of \${formatPaisa(amountPaisa)} queued while disconnected — it will land on the customer ledger when the till connection returns.\`,
         );`,
         `        setQueuedMsg(
           kind === "payment"
-            ? \`Wasooli of \${formatPaisa(amountPaisa)} saved on the khata.\`
-            : \`Due of \${formatPaisa(amountPaisa)} saved on the khata.\`,
+            ? \`Wasooli of \${formatPaisa(amountPaisa)} saved on the customer ledger.\`
+            : \`Due of \${formatPaisa(amountPaisa)} saved on the customer ledger.\`,
         );`,
       ],
       [

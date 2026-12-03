@@ -646,14 +646,14 @@ import DesktopTillQr from "./DesktopTillQr";`,
   ],
   [
     khataFile,
-    "`Wasooli of ${formatPaisa(amountPaisa)} queued offline — it will land on the khata when you're back online.`",
-    "`Wasooli of ${formatPaisa(amountPaisa)} queued while disconnected — it will land on the khata when the till connection returns.`",
+    "`Wasooli of ${formatPaisa(amountPaisa)} queued offline — it will land on the customer ledger when you're back online.`",
+    "`Wasooli of ${formatPaisa(amountPaisa)} queued while disconnected — it will land on the customer ledger when the till connection returns.`",
     1,
   ],
   [
     khataFile,
-    "`Due of ${formatPaisa(amountPaisa)} queued offline — it will land on the khata when you're back online.`",
-    "`Due of ${formatPaisa(amountPaisa)} queued while disconnected — it will land on the khata when the till connection returns.`",
+    "`Due of ${formatPaisa(amountPaisa)} queued offline — it will land on the customer ledger when you're back online.`",
+    "`Due of ${formatPaisa(amountPaisa)} queued while disconnected — it will land on the customer ledger when the till connection returns.`",
     1,
   ],
   // ================= DemandsApp =================
