@@ -59,12 +59,12 @@ import java.net.URL
  *    till PC shows in Settings -> Tablet Connect (its LAN address)
  *    and connects — for when discovery cannot reach (chained
  *    routers) or a brand-new mobile must be paired. Still no typing.
- *  - Whenever the till is unreachable (error screen, or a main-frame
- *    failure mid-session because the PC restarted), a retry loop
- *    probes the saved host every ~3 s and re-runs discovery every
- *    3rd failure — so a changed till IP heals itself. The moment the
- *    till answers, the POS loads by itself; no tap needed. The
- *    manual Retry / Change-address buttons remain as fallbacks.
+ *  - Whenever the till is unreachable (a main-frame failure
+ *    mid-session because the PC restarted, or no signal at
+ *    all), a retry loop probes the saved host every second
+ *    and re-runs discovery every 3rd failure — so a changed
+ *    till IP heals itself. The moment the till answers, the
+ *    POS loads by itself; no tap needed.
  *  - NEVER A DEAD END (owner, Nov 29): on a configured tablet a
  *    dropped net must not replace the POS with the native
  *    recovery screen — the WebView stays alive (the POS's own
@@ -73,17 +73,23 @@ import java.net.URL
  *    The native screen is only for a truly unconfigured app.
  *    The POS Connect buttons call KkrTablet.reconnect() for an
  *    immediate attempt; QR scan is first-pairing only.
- *  - NEVER THE BROWSER ERROR PAGE (owner, Dec 3 2026 —
- *    permanent solution): if a main-frame load itself fails
- *    (no signal at all), the WebView's "Webpage not available"
- *    page must never be what staff see. The app stays open on
- *    its own native connecting screen — Refresh button on it —
- *    as an overlay over the still-alive WebView, the retry
- *    loop keeps trying by itself, and the moment the till
- *    answers the POS loads by itself. No uninstall/reinstall
- *    recovery ever again. The PageState machine below is what
- *    guarantees it: the error page finishing can never stop
- *    the retry loop.
+ *  - NEVER THE BROWSER ERROR PAGE, AND NO NATIVE SCREEN
+ *    EITHER (owner, Dec 3 2026 — permanent solution, reworked
+ *    same day): the POS screen itself must stay as it is —
+ *    no "Webpage not available" page, and no native
+ *    "connecting" screen replacing it. Loading is
+ *    PROBE-FIRST: the WebView is only told to load when the
+ *    till has just answered a probe, so a doomed load is
+ *    never even attempted. While the till is unreachable
+ *    nothing navigates: mid-session the working POS screen
+ *    stays exactly as it was; on a cold open nothing has
+ *    loaded yet and the POS loads the instant the till
+ *    answers. The retry loop keeps trying by itself, so
+ *    Wi-Fi returning reconnects with no manual step — and
+ *    the connection can never get stuck (the PageState
+ *    machine below guarantees the retry loop can never be
+ *    killed by a stray error page). No uninstall/reinstall
+ *    recovery ever again.
  *  - After a mid-session drop, the page the user was on is reloaded
  *    (lastUrl). WebView cookies persist, and the till's AUTH_SECRET
  *    is stable across restarts, so the login survives a PC restart.
@@ -97,10 +103,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var setupLayout: LinearLayout
-    private lateinit var errorLayout: LinearLayout
     private lateinit var hostInput: EditText
     private lateinit var setupStatus: TextView
-    private lateinit var errorStatus: TextView
 
     private val prefs by lazy { getSharedPreferences("kkr_tablet", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -117,9 +121,12 @@ class MainActivity : AppCompatActivity() {
      *
      *  - LOADING: a POS load we asked for is in flight.
      *  - LOADED: a POS page finished loading fine.
-     *  - CONNECTING: a main-frame load failed; the native
-     *    connecting screen (with a Refresh button) is on top and
-     *    the retry loop owns recovery.
+     *  - CONNECTING: the till is unreachable; NO native screen
+     *    replaces the POS page — whatever page is displayed
+     *    stays exactly as it is (on a cold open nothing has
+     *    loaded yet) and the retry loop owns recovery. Loading
+     *    is probe-first, so we only leave this state when a
+     *    probe has just succeeded.
      *
      * This replaces the old loadHadError flag, whose reset in
      * onPageStarted let the WebView's OWN error page count as a
@@ -132,7 +139,9 @@ class MainActivity : AppCompatActivity() {
      */
     private enum class PageState { LOADING, LOADED, CONNECTING }
 
-    private var pageState = PageState.LOADING
+    // Starts CONNECTING: nothing has loaded yet and the
+    // probe-first connect round owns the first load.
+    private var pageState = PageState.CONNECTING
 
     /** Last successfully loaded POS page — reloaded after a mid-session drop. */
     private var lastUrl: String? = null
@@ -163,11 +172,10 @@ class MainActivity : AppCompatActivity() {
 
     private val watchdogTick = object : Runnable {
         override fun run() {
-            // The retry loop owns recovery while it runs or a
-            // native screen is up; the watchdog only guards the
+            // The retry loop owns recovery while it runs or the
+            // setup screen is up; the watchdog only guards the
             // loaded-page case.
             if (!retrying && pageState == PageState.LOADED &&
-                errorLayout.visibility != View.VISIBLE &&
                 setupLayout.visibility != View.VISIBLE
             ) {
                 runWatchdogRound()
@@ -241,10 +249,8 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webview)
         setupLayout = findViewById(R.id.setup_layout)
-        errorLayout = findViewById(R.id.error_layout)
         hostInput = findViewById(R.id.host_input)
         setupStatus = findViewById(R.id.setup_status)
-        errorStatus = findViewById(R.id.error_status)
 
         // Login cookies must persist across reloads and app restarts.
         CookieManager.getInstance().setAcceptCookie(true)
@@ -278,32 +284,26 @@ class MainActivity : AppCompatActivity() {
                 // noise and must never trigger this state.
                 if (request?.isForMainFrame == true) {
                     pageState = PageState.CONNECTING
-                    // Owner, Dec 3 2026 (permanent solution):
-                    // the WebView's "Webpage not available" page
-                    // must NEVER be what staff see. The app
-                    // stays open on its own native connecting
-                    // screen — with a Refresh button — while
-                    // the retry loop keeps trying by itself;
-                    // the moment the till answers, the POS
-                    // loads by itself. No uninstall, no manual
-                    // step, ever.
-                    //
-                    // The connecting screen is an OVERLAY: the
-                    // WebView stays alive underneath (owner,
-                    // Nov 29 — a mid-session drop must not kill
-                    // the POS page or its offline queue in
-                    // localStorage). The saved till is never
-                    // cleared by an error path (QR scan is
-                    // once).
+                    // Owner, Dec 3 2026 (permanent solution,
+                    // probe-first): loading only ever starts
+                    // after a successful probe, so a main-frame
+                    // failure here means the connection died
+                    // between probe and load. Belt-and-braces:
+                    // stop the load, keep whatever page is
+                    // displayed (NO native screen replaces the
+                    // POS page — owner, Dec 3: "app jasy open
+                    // hoti h wo screen rhy"), and let the retry
+                    // loop own recovery — it reloads the POS
+                    // by itself the moment the till answers.
+                    // The error page finishing can never stop
+                    // the loop (onPageFinished ignores
+                    // CONNECTING) and never becomes lastUrl.
+                    // The saved till is never cleared by an
+                    // error path (QR scan is once).
                     try {
                         view?.stopLoading()
                     } catch (e: Exception) {
                         // ignore
-                    }
-                    if (prefs.getString(KEY_TILL_HOST, "").isNullOrEmpty()) {
-                        showError()
-                    } else {
-                        showConnecting()
                     }
                     startRetryLoop()
                 }
@@ -312,18 +312,46 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 // In CONNECTING this callback is the WebView's
                 // error page finishing — ignore it completely:
-                // it must never stop the retry loop, never
-                // become lastUrl, never hide the connecting
-                // screen. Recovery happens only through the
-                // retry loop's probe success -> loadPos.
+                // it must never stop the retry loop and never
+                // become lastUrl. Recovery happens only through
+                // the retry loop's probe success -> loadPos.
                 if (pageState == PageState.CONNECTING) return
                 if (url.isNullOrEmpty() || url == "about:blank") return
                 pageState = PageState.LOADED
                 lastUrl = url
                 stopRetryLoop()
-                errorLayout.visibility = View.GONE
                 setupLayout.visibility = View.GONE
                 webView.visibility = View.VISIBLE
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                // Owner, Dec 3 2026 (probe-first): while the
+                // till is unreachable, a main-frame navigation
+                // to the till would replace the working POS
+                // screen with the WebView's "Webpage not
+                // available" page. Block it — the current
+                // page stays exactly as it is and the retry
+                // loop loads the POS by itself the moment the
+                // till answers. Only ever blocks while
+                // CONNECTING and only for the saved till's own
+                // origin; normal operation (LOADED) and our
+                // own loadUrl calls (which never pass through
+                // here) are untouched.
+                if (pageState == PageState.CONNECTING) {
+                    val uri = request?.url
+                    val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
+                    val port = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
+                    if (uri != null && host.isNotEmpty() &&
+                        uri.host == host && uri.port == port
+                    ) {
+                        startRetryLoop()
+                        return true
+                    }
+                }
+                return false
             }
         }
 
@@ -341,7 +369,6 @@ class MainActivity : AppCompatActivity() {
                 override fun onAvailable(network: Network) {
                     runOnUiThread {
                         if (pageState == PageState.CONNECTING ||
-                            errorLayout.visibility == View.VISIBLE ||
                             setupLayout.visibility == View.VISIBLE
                         ) {
                             failCount = 0
@@ -362,6 +389,8 @@ class MainActivity : AppCompatActivity() {
             val host = normalizeHost(raw)
             if (host.isNotEmpty()) {
                 val port = extractPort(raw)
+                val prevHost = prefs.getString(KEY_TILL_HOST, "") ?: ""
+                val prevPort = prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT)
                 // Explicit (re)pairing by hand: forget the old
                 // till identity — the next discovery round adopts
                 // the new till's id.
@@ -370,42 +399,55 @@ class MainActivity : AppCompatActivity() {
                     .putInt(KEY_TILL_PORT, port)
                     .remove(KEY_TILL_ID)
                     .apply()
-                stopRetryLoop()
-                loadPos(host, port, restore = false)
+                // If the address changed, carry the login over
+                // and point lastUrl at the new host, so the
+                // probe-first round below lands back on the
+                // same page (same as the QR path).
+                if (prevHost.isNotEmpty() && (host != prevHost || port != prevPort)) {
+                    migrateCookies("http://$prevHost:$prevPort", "http://$host:$port")
+                    val rewritten = lastUrl?.replaceFirst(
+                        "http://$prevHost:$prevPort",
+                        "http://$host:$port"
+                    )
+                    lastUrl = if (!rewritten.isNullOrEmpty() && rewritten != lastUrl) {
+                        rewritten
+                    } else {
+                        null
+                    }
+                }
+                // Probe-first (owner, Dec 3 2026): never load
+                // blind — the round probes the till and loads
+                // the POS the moment it answers.
+                failCount = 0
+                runConnectRound(manual = true)
+                startRetryLoop()
             }
-        }
-        findViewById<Button>(R.id.retry_button).setOnClickListener {
-            // Immediate round: probe the saved host, and run discovery
-            // right away too (a changed till IP is the usual cause).
-            failCount = 0
-            runConnectRound(manual = true)
-            startRetryLoop()
-        }
-        findViewById<Button>(R.id.change_address_button).setOnClickListener {
-            showSetup()
-            // Discovery rounds keep running behind the setup screen —
-            // if a till answers, we connect by ourselves.
-            startRetryLoop()
         }
         // QR pairing (owner, Nov 28): scan the QR shown on the till
         // PC (Settings -> Tablet Connect) — no address typing.
-        val scanClick = View.OnClickListener { startQrScan() }
-        findViewById<Button>(R.id.scan_qr_button).setOnClickListener(scanClick)
-        findViewById<Button>(R.id.scan_qr_button_error).setOnClickListener(scanClick)
+        findViewById<Button>(R.id.scan_qr_button).setOnClickListener { startQrScan() }
 
         // In-app update (owner, Nov 28): manual check from the
-        // setup/error screens; the automatic check below runs once
+        // setup screen; the automatic check below runs once
         // per process and only speaks up if a newer APK exists.
-        val updateClick = View.OnClickListener { UpdateChecker.check(this, manual = true) }
-        findViewById<Button>(R.id.update_check_button).setOnClickListener(updateClick)
-        findViewById<Button>(R.id.update_check_button_error).setOnClickListener(updateClick)
+        findViewById<Button>(R.id.update_check_button).setOnClickListener {
+            UpdateChecker.check(this, manual = true)
+        }
 
         val saved = prefs.getString(KEY_TILL_HOST, "") ?: ""
         if (saved.isEmpty()) {
             showSetup()
             startRetryLoop() // discovery rounds run until a till answers
         } else {
-            loadPos(saved, prefs.getInt(KEY_TILL_PORT, DEFAULT_PORT), restore = false)
+            // Probe-first (owner, Dec 3 2026): do NOT load
+            // blind. The connect round probes the saved till
+            // (discovery too, in case its IP changed) and
+            // loads the POS the instant it answers. With no
+            // signal nothing loads yet — no error page, no
+            // native screen — and the POS appears by itself
+            // when signal returns.
+            runConnectRound(manual = true)
+            startRetryLoop()
         }
 
         // Background watchdog (owner, Dec 3 2026): guards the
@@ -428,12 +470,13 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         // Keep-alive service must be up (no-op if already running).
         startKeepAlive()
-        // Safety net: if we came back to the connecting state or
-        // an error/setup screen, make sure the auto-retry loop
-        // is running and try once right away (no-op if the loop
-        // already is). A healthy loaded POS is left untouched.
+        // Safety net: if we came back while the till is
+        // unreachable (CONNECTING) or on the setup screen, make
+        // sure the auto-retry loop is running and try once
+        // right away (no-op if the loop already is). A healthy
+        // loaded POS is left untouched.
         if (pageState == PageState.CONNECTING ||
-            errorLayout.visibility == View.VISIBLE || setupLayout.visibility == View.VISIBLE
+            setupLayout.visibility == View.VISIBLE
         ) {
             failCount = 0
             runConnectRound(manual = true)
@@ -714,7 +757,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadPosUrl(url: String) {
-        errorLayout.visibility = View.GONE
         setupLayout.visibility = View.GONE
         webView.visibility = View.VISIBLE
         pageState = PageState.LOADING
@@ -745,52 +787,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSetup() {
         webView.visibility = View.GONE
-        errorLayout.visibility = View.GONE
         setupLayout.visibility = View.VISIBLE
         hostInput.setText(prefs.getString(KEY_TILL_HOST, "") ?: "")
         updateStatusText()
     }
 
-    private fun showError() {
-        webView.visibility = View.GONE
-        setupLayout.visibility = View.GONE
-        errorLayout.visibility = View.VISIBLE
-        updateStatusText()
-    }
-
-    /**
-     * The no-signal state (owner, Dec 3 2026): the app stays
-     * OPEN on its own native connecting screen — Refresh
-     * button on it, auto-retry running behind it — instead of
-     * the WebView's "Webpage not available" page. It is an
-     * overlay (errorLayout is declared after the WebView in
-     * the FrameLayout, so it draws on top): the WebView is
-     * deliberately NOT hidden, so a POS page loaded before
-     * the drop (and its offline queue) stays alive
-     * underneath. The moment a probe succeeds, loadPos hides
-     * this and the POS is back by itself.
-     */
-    private fun showConnecting() {
-        setupLayout.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        errorLayout.visibility = View.VISIBLE
-        updateStatusText()
-    }
+    // NOTE (owner, Dec 3 2026): there is deliberately NO native
+    // "connecting"/error screen anymore. On a configured tablet
+    // the POS page itself stays on screen while the till is
+    // unreachable (probe-first loading + the retry loop own
+    // recovery); the setup screen above is only for a truly
+    // unconfigured app (first pairing).
 
     private fun updateStatusText() {
-        val host = prefs.getString(KEY_TILL_HOST, "") ?: ""
         if (setupLayout.visibility == View.VISIBLE) {
             setupStatus.text = if (failCount == 0) {
                 getString(R.string.setup_searching)
             } else {
                 getString(R.string.setup_not_found)
-            }
-        }
-        if (errorLayout.visibility == View.VISIBLE) {
-            errorStatus.text = if (host.isEmpty()) {
-                getString(R.string.setup_searching)
-            } else {
-                getString(R.string.retrying)
             }
         }
     }
@@ -853,39 +867,37 @@ class MainActivity : AppCompatActivity() {
                     .remove(KEY_TILL_ID)
                     .apply()
                 failCount = 0
-                stopRetryLoop()
-                when {
-                    prevHost.isNotEmpty() && host == prevHost && port == prevPort -> {
-                        // Same till as before: go straight back to
-                        // the page the user was on — still signed
-                        // in, no login page in between.
-                        loadPos(host, port, restore = true)
+                if (prevHost.isNotEmpty() && (host != prevHost || port != prevPort)) {
+                    // The till's address changed: carry the login
+                    // cookie to the new host and point lastUrl at
+                    // the new host, so the probe-first round below
+                    // lands back on the same page there. If the
+                    // cookie copy does not take, the POS shows its
+                    // login page once — the connection is already
+                    // saved either way.
+                    migrateCookies("http://$prevHost:$prevPort", "http://$host:$port")
+                    val rewritten = lastUrl?.replaceFirst(
+                        "http://$prevHost:$prevPort",
+                        "http://$host:$port"
+                    )
+                    lastUrl = if (!rewritten.isNullOrEmpty() && rewritten != lastUrl) {
+                        rewritten
+                    } else {
+                        null
                     }
-                    prevHost.isNotEmpty() -> {
-                        // The till's address changed: carry the
-                        // login cookie to the new host and land
-                        // back on the same page there. If the
-                        // cookie copy does not take, the POS shows
-                        // its login page once — the connection is
-                        // already saved either way.
-                        migrateCookies("http://$prevHost:$prevPort", "http://$host:$port")
-                        val restored = lastUrl?.replaceFirst(
-                            "http://$prevHost:$prevPort",
-                            "http://$host:$port"
-                        )
-                        if (!restored.isNullOrEmpty() && restored != lastUrl) {
-                            loadPosUrl(restored)
-                        } else {
-                            loadPos(host, port, restore = false)
-                        }
-                    }
-                    else -> loadPos(host, port, restore = false)
                 }
+                // Probe-first (owner, Dec 3 2026): never load
+                // blind — the round probes the till and loads
+                // the POS the moment it answers (back on the
+                // page the user was on, still signed in; a
+                // first pairing lands on the login page).
+                runConnectRound(manual = true)
+                startRetryLoop()
                 return
             }
         }
         // Cancelled or unreadable — the auto-retry/discovery loop
-        // keeps running behind the setup/error screen.
+        // keeps running behind the setup screen.
         super.onActivityResult(requestCode, resultCode, data)
     }
 
@@ -996,14 +1008,11 @@ class MainActivity : AppCompatActivity() {
                         failCount = 0
                         // If a POS page is loaded, we are back
                         // to the loaded state (the page stays
-                        // exactly as it is). If we were on the
-                        // connecting screen with nothing ever
-                        // loaded, stay in CONNECTING with the
-                        // screen (and its Refresh button) up —
-                        // never a dead end.
+                        // exactly as it is). If nothing ever
+                        // loaded, stay in CONNECTING — the next
+                        // launch starts at first pairing.
                         if (!lastUrl.isNullOrEmpty()) {
                             pageState = PageState.LOADED
-                            errorLayout.visibility = View.GONE
                         }
                         prefs.edit()
                             .remove(KEY_TILL_HOST)

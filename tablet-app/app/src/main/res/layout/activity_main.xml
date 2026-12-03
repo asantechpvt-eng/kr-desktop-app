@@ -74,74 +74,10 @@
             android:textSize="18sp" />
     </LinearLayout>
 
-    <!-- Shown when the till cannot be reached (never a browser error page). -->
-    <LinearLayout
-        android:id="@+id/error_layout"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:background="#FFFFFF"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="32dp"
-        android:visibility="gone">
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="@string/error_title"
-            android:textSize="24sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:text="@string/error_body"
-            android:textSize="18sp" />
-
-        <!-- Auto-retry status: the app keeps trying by itself and
-             connects the moment the till answers. -->
-        <TextView
-            android:id="@+id/error_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:text="@string/retrying"
-            android:textSize="16sp" />
-
-        <Button
-            android:id="@+id/retry_button"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/retry"
-            android:textSize="20sp" />
-
-        <Button
-            android:id="@+id/change_address_button"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/change_address"
-            android:textSize="20sp" />
-
-        <Button
-            android:id="@+id/scan_qr_button_error"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/scan_qr"
-            android:textSize="20sp" />
-
-        <!-- In-app update (owner, Nov 28): manual update check. -->
-        <Button
-            android:id="@+id/update_check_button_error"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="@string/update_check_button"
-            android:textSize="18sp" />
-    </LinearLayout>
+    <!-- NOTE (owner, Dec 3 2026): there is deliberately NO native
+         connecting/error screen. On a configured tablet the POS
+         page itself stays on screen while the till is unreachable
+         (probe-first loading + the retry loop own recovery); the
+         setup screen above is only for a truly unconfigured app
+         (first pairing). -->
 </FrameLayout>

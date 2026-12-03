@@ -4,13 +4,8 @@
     <string name="setup_title">Till PC se connect karein</string>
     <string name="setup_hint">Till PC ka address (maslan 192.168.1.11)</string>
     <string name="setup_connect">Connect</string>
-    <string name="error_title">Till se connect ho raha hai…</string>
-    <string name="error_body">Wi-Fi check karein — tablet aur till PC aik hi Wi-Fi par honay chahiyein.\nApp khud dobara try karti rahegi — signal aate hi POS khud khul jayega. Foran try karne ke liye Refresh dabayein.</string>
     <string name="setup_searching">Till dhoond rahe hain…</string>
     <string name="setup_not_found">Till nahi mila — address likh dein, ya Wi-Fi check karein.</string>
-    <string name="retrying">Dobara try ho raha hai…</string>
-    <string name="retry">Refresh</string>
-    <string name="change_address">Address badlein</string>
     <string name="scan_qr">QR Scan karein</string>
     <string name="scan_prompt">Till PC par Settings mein QR dikhayein — usi ko scan karein</string>
     <!-- In-app update (owner, Nov 28). -->
