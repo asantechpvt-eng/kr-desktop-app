@@ -1,6 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
-  "description": "Client mode (second PC): POS pages served by the TILL PC over the LAN (http://<till-ip>:3000 \u2014 a remote origin to Tauri) \u2014 the same commands as remote-pos.json (version display, Update button, license status/activation + the Activate key gate, app-mode card), so the second PC's own license lock and Settings work exactly like the till's. LAN private ranges only; the window only ever navigates to the paired till.",
+  "description": "Client mode (second PC): POS pages served by the TILL PC over the LAN (http://<till-ip>:3000 \u2014 a remote origin to Tauri) \u2014 the same commands as remote-pos.json (version display, Update button, license status/activation + the Activate key gate, app-mode card), so the second PC's own license lock and Settings work exactly like the till's. URL patterns use the bare '*' hostname wildcard: Tauri matches remote.urls with the WHATWG URLPattern standard, whose hostname wildcards never match IPv4 addresses (192.168.*.* etc. can never match a till URL — the second PC silently lost every IPC call, incl. the Update button). '*' matches any hostname incl. IPs; the window only ever navigates to the paired till, and the port stays pinned to 3000.",
   "identifier": "remote-till",
   "permissions": [
     "core:default",
@@ -25,18 +25,8 @@
   ],
   "remote": {
     "urls": [
-      "http://192.168.*.*:3000",
-      "http://192.168.*.*:3000/**",
-      "http://192.168.*:3000",
-      "http://192.168.*:3000/**",
-      "http://10.*.*.*:3000",
-      "http://10.*.*.*:3000/**",
-      "http://10.*:3000",
-      "http://10.*:3000/**",
-      "http://172.*.*.*:3000",
-      "http://172.*.*.*:3000/**",
-      "http://172.*:3000",
-      "http://172.*:3000/**"
+      "http://*:3000",
+      "http://*:3000/**"
     ]
   },
   "windows": [
