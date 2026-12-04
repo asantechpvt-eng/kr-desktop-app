@@ -1159,12 +1159,8 @@ import DesktopTillQr from "./DesktopTillQr";`,
   }, []);`,
     1,
   ],
-  [
-    sectionFile,
-    `      <div className="flex items-start gap-3">`,
-    `      <div className="flex flex-wrap items-start gap-3">`,
-    1,
-  ],
+  // (The section header row ships flex-wrap from the POS repo
+  // since the Dec 4 2026 phone-crush fix — no edit needed here.)
   [
     sectionFile,
     `          Connect

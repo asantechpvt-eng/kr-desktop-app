@@ -39,18 +39,24 @@ const CONNECT_ONCLICK = `() => {
 // [file, find, replace, expectedCount]
 const EDITS = [
   // ---- MySectionApp: Connect button beside the section title.
+  // The POS header already ships the wrapping flex row with a
+  // full-width-at-phone title block (basis-full, Dec 4 2026
+  // owner photo fix) — this patch only adds the button into
+  // the row; at phone widths it wraps below the title.
   [
     sectionFile,
-    `      <div>
-        <h1 className="text-2xl font-bold text-ink">
-          <SectionName section={data.section} dotClassName="h-3.5 w-3.5" /> — My Section
-        </h1>
-        <p className="mt-1 text-sm text-muted">
-          Your section&apos;s stock, what it has used, and its demands.
-        </p>
+    `      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1 basis-full min-[641px]:basis-0">
+          <h1 className="text-2xl font-bold text-ink">
+            <SectionName section={data.section} dotClassName="h-3.5 w-3.5" /> — My Section
+          </h1>
+          <p className="mt-1 text-sm text-muted">
+            Your section&apos;s stock, what it has used, and its demands.
+          </p>
+        </div>
       </div>`,
-    `      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
+    `      <div className="flex flex-wrap items-start gap-3">
+        <div className="min-w-0 flex-1 basis-full min-[641px]:basis-0">
           <h1 className="text-2xl font-bold text-ink">
             <SectionName section={data.section} dotClassName="h-3.5 w-3.5" /> — My Section
           </h1>
