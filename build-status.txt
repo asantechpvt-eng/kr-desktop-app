@@ -1,5 +1,5 @@
 build-status: success
-ref: refs/tags/v2.47.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/47146318712
-at: 2026-12-03 16:17:20 +00:00
+ref: refs/tags/v2.48.0
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/47280482555
+at: 2026-12-04 06:38:20 +00:00
 steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=success sign=success publish_update=success
