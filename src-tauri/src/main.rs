@@ -1711,11 +1711,20 @@ fn port_answers(port: u16) -> bool {
     }
 }
 
-/// True when an HTTP server on 127.0.0.1:port actually ANSWERS a
-/// request (any response bytes). A bare TCP connect succeeds even
-/// when a Node event loop is wedged — the kernel completes the
-/// handshake while the process never replies — so the Node and
-/// realtime probes go one step further and require real bytes.
+/// True when an HTTP server on 127.0.0.1:port answers a request
+/// with HTTP 200. A bare TCP connect succeeds even when a Node
+/// event loop is wedged — the kernel completes the handshake
+/// while the process never replies — so the Node and realtime
+/// probes go further and require a real 200 status line. Any
+/// other status (a 500 from a DB-dead /api/health, a 404 from a
+/// wrong process squatting the port) counts as NOT answering:
+/// bytes alone once let a wedged-database Node look healthy
+/// forever because the probe hit the static /login page, which
+/// answers 200 with the database dead (owner, Dec 4 2026: the
+/// till screen went white while punching). Both probe targets
+/// (/api/health on Node, /health on realtime) answer 200 only
+/// when their whole path — including the database for Node —
+/// actually works.
 fn http_answers(port: u16, path: &str) -> bool {
     let addr = format!("127.0.0.1:{port}");
     let Ok(mut it) = addr.to_socket_addrs() else {
@@ -1731,8 +1740,15 @@ fn http_answers(port: u16, path: &str) -> bool {
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
-    let mut buf = [0u8; 16];
-    matches!(stream.read(&mut buf), Ok(n) if n > 0)
+    let mut buf = [0u8; 64];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let head = String::from_utf8_lossy(&buf[..n]);
+            // "HTTP/1.1 200 OK" — status is the second token.
+            head.split_whitespace().nth(1) == Some("200")
+        }
+        _ => false,
+    }
 }
 
 enum ChildState {
@@ -1803,7 +1819,11 @@ fn postgres_running(app: &AppHandle, state: &State<AppState>) -> bool {
 /// when dead; kill + restart it when alive but its port has not
 /// answered for `hang_limit` consecutive probes (past the grace
 /// window after a (re)start). Returns the updated probe-failure
-/// count and last-restart instant.
+/// count, the last-restart instant, and whether this pass KILLED
+/// a hung (alive-but-not-answering) child — the loop uses that
+/// to tell a Node-only wedge apart from a database wedge (two
+/// hang-kills in a row with no healthy probe between them means
+/// a fresh Node still cannot reach the database).
 fn supervise_child(
     state: &State<AppState>,
     pick: fn(&mut Sidecars) -> &mut Option<Child>,
@@ -1815,9 +1835,9 @@ fn supervise_child(
     started_at: Instant,
     restart_when_missing: bool,
     restart: &dyn Fn() -> bool,
-) -> (u32, Option<Instant>) {
+) -> (u32, Option<Instant>, bool) {
     if SHUTTING_DOWN.load(Ordering::SeqCst) {
-        return (fail_count, last_restart);
+        return (fail_count, last_restart, false);
     }
     let backed_off = last_restart
         .map(|t| t.elapsed() < Duration::from_secs(10))
@@ -1825,13 +1845,13 @@ fn supervise_child(
     match poll_child(state, pick) {
         ChildState::Dead => {
             if backed_off {
-                return (0, last_restart);
+                return (0, last_restart, false);
             }
             log(&format!("Supervisor: {name} sidecar exited — restarting it"));
             if restart() {
-                return (0, Some(Instant::now()));
+                return (0, Some(Instant::now()), false);
             }
-            return (fail_count, Some(Instant::now()));
+            return (fail_count, Some(Instant::now()), false);
         }
         ChildState::Missing => {
             // Node: a missing child means the startup spawn failed
@@ -1841,11 +1861,11 @@ fn supervise_child(
             if restart_when_missing && !backed_off {
                 log(&format!("Supervisor: {name} sidecar not running — starting it"));
                 if restart() {
-                    return (0, Some(Instant::now()));
+                    return (0, Some(Instant::now()), false);
                 }
-                return (fail_count, Some(Instant::now()));
+                return (fail_count, Some(Instant::now()), false);
             }
-            return (fail_count, last_restart);
+            return (fail_count, last_restart, false);
         }
         ChildState::Alive => {}
     }
@@ -1853,7 +1873,7 @@ fn supervise_child(
     // process but stops answering — tablets then time out exactly
     // as if it had died. HTTP-level probe (see http_answers).
     if http_answers(port, probe_path) {
-        return (0, last_restart);
+        return (0, last_restart, false);
     }
     let fails = fail_count + 1;
     // Grace: never hang-kill during the first 90 s after the
@@ -1867,11 +1887,11 @@ fn supervise_child(
         ));
         kill_child(state, pick);
         if restart() {
-            return (0, Some(Instant::now()));
+            return (0, Some(Instant::now()), true);
         }
-        return (0, Some(Instant::now()));
+        return (0, Some(Instant::now()), true);
     }
-    (fails, last_restart)
+    (fails, last_restart, false)
 }
 
 /// Start the sidecar supervisor thread (till mode only). Runs for
@@ -1890,6 +1910,11 @@ fn start_sidecar_supervisor(app: AppHandle) {
         let mut rt_restart: Option<Instant> = None;
         let mut pg_restart: Option<Instant> = None;
         let mut ap_restart: Option<Instant> = None;
+        // Consecutive Node hang-kills with no healthy probe between
+        // them. One hang-kill = Node itself wedged. Two in a row =
+        // a FRESH Node still cannot answer /api/health, so the
+        // wedge is downstream — the database (see the PG leg).
+        let mut node_hang_kills = 0u32;
         loop {
             std::thread::sleep(Duration::from_secs(5));
             if SHUTTING_DOWN.load(Ordering::SeqCst) {
@@ -1898,12 +1923,17 @@ fn start_sidecar_supervisor(app: AppHandle) {
             let state: State<AppState> = app.state();
 
             // Node (the POS server itself — tablets die without it).
-            let (f, r) = supervise_child(
+            // Probe /api/health, NOT /login: /login is a static page
+            // that answers 200 with the database dead, which once
+            // left a punching-dead till looking healthy forever
+            // (owner, Dec 4 2026). /api/health proves a real query
+            // through the app pool came back.
+            let (f, r, killed_hung) = supervise_child(
                 &state,
                 |s| &mut s.node,
                 "Node",
                 pos_port(),
-                "/login",
+                "/api/health",
                 node_fails,
                 node_restart,
                 started_at,
@@ -1918,10 +1948,15 @@ fn start_sidecar_supervisor(app: AppHandle) {
             );
             node_fails = f;
             node_restart = r;
+            if killed_hung {
+                node_hang_kills += 1;
+            } else if node_fails == 0 {
+                node_hang_kills = 0;
+            }
 
             // Realtime (live updates; HTTP-truth masks a short
             // outage, but a dead realtime must still come back).
-            let (f, r) = supervise_child(
+            let (f, r, _) = supervise_child(
                 &state,
                 |s| &mut s.realtime,
                 "Realtime",
@@ -1957,6 +1992,32 @@ fn start_sidecar_supervisor(app: AppHandle) {
             // a wedged postmaster first; WAL recovery makes it safe).
             if port_answers(pg_port()) {
                 pg_fails = 0;
+                // Wedged-but-accepting Postgres (owner, Dec 4 2026):
+                // TCP answers, so the death checks below never fire,
+                // yet no query ever comes back — a fresh Node fails
+                // /api/health, gets hang-killed, and its replacement
+                // fails the same way. Two consecutive Node hang-kills
+                // with no healthy probe between them is that exact
+                // signature; restart Postgres (start_postgres stops
+                // the wedged postmaster first; WAL recovery makes it
+                // safe) instead of killing Node forever.
+                let backed_off = pg_restart
+                    .map(|t| t.elapsed() < Duration::from_secs(10))
+                    .unwrap_or(false);
+                let past_grace = Instant::now() >= started_at + Duration::from_secs(90);
+                if node_hang_kills >= 2
+                    && !backed_off
+                    && past_grace
+                    && !SHUTTING_DOWN.load(Ordering::SeqCst)
+                {
+                    log("Supervisor: Postgres accepts connections but queries never answer (Node health failing across restarts) — restarting Postgres");
+                    match start_postgres(&app, &state) {
+                        Ok(()) => log("Supervisor: Postgres restarted (wedge recovery)"),
+                        Err(e) => log(&format!("Supervisor: Postgres restart failed: {e}")),
+                    }
+                    pg_restart = Some(Instant::now());
+                    node_hang_kills = 0;
+                }
             } else {
                 pg_fails += 1;
                 let backed_off = pg_restart
