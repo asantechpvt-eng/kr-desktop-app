@@ -601,6 +601,11 @@ jobs:
             # file flips demands_read on for owner/manager/
             # purchaser/cashier on existing installs.
             Copy-Item db-init/903_desktop_demands_read_roles.sql installer/package/resources/db-init/
+            # Manager payroll/staff access (Dec 5): the 904 file
+            # re-asserts the manager role_permissions grant (POS
+            # migration 153 + seed rows carry the same) so the
+            # till DB matches the owner's order on every install.
+            Copy-Item db-init/904_desktop_manager_payroll_access.sql installer/package/resources/db-init/
             Copy-Item db-init/seed-extra.sql installer/package/resources/db-init/
             # Bundled menu photos (live KKR media volume, committed under
             # media/<tenant>/). The seed's menu_items.image_url values
