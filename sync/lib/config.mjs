@@ -22,6 +22,11 @@ export async function loadConfig(overrides = {}) {
     branchId: process.env.KKR_SYNC_BRANCH_ID || file.branchId || "",
     batchSize: Math.min(50, Number(process.env.KKR_SYNC_BATCH || file.batchSize || 50)),
     keepBackups: Number(file.keepBackups || 7),
+    // Push time budget per cycle (Dec 11 2026): bounded drain,
+    // remainder next cycle. Env override for tests/tuning.
+    pushBudgetMs: Number(process.env.KKR_SYNC_PUSH_BUDGET_MS || file.pushBudgetMs || 240_000),
+    // Pre-push pg_dump at most this often (Dec 11 2026).
+    backupMinIntervalMs: Number(process.env.KKR_SYNC_BACKUP_MIN_INTERVAL_HOURS || file.backupMinIntervalHours || 6) * 3_600_000,
     paths: {
       outbox: overrides.outbox || process.env.KKR_SYNC_OUTBOX || file.paths?.outbox || "../local/outbox.json",
       // Bridge tracking (local order id -> server ids/status). The

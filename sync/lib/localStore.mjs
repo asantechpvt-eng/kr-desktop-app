@@ -47,17 +47,17 @@ export async function readLocalStore(storePath) {
 
 export async function writeLocalStore(storePath, store) {
   await mkdir(path.dirname(storePath), { recursive: true });
-  await writeFile(storePath, JSON.stringify(store, null, 2) + "\n", "utf8");
+  await writeFile(storePath, JSON.stringify(store) + "\n", "utf8"); // compact: rewritten often, pretty-print only costs disk/AV time
 }
 
 // Apply cloud master data. Returns { itemsUpserted, variantsUpserted, stockRows, priceChanges: [{id,name,oldPaisa,newPaisa}] }.
 // `orders` in the store are deliberately untouched — sold prices never move.
-export function applyMasterData(store, { items = [], stock = [] }, branchId) {
+export function applyMasterData(store, { items = [], stock = [] }, branchId, opts = {}) {
   const priceChanges = [];
   let itemsUpserted = 0;
   let variantsUpserted = 0;
   const itemById = new Map(store.items.map((i) => [i.id, i]));
-  for (const ci of items) {
+  for (const ci of opts.menu === false ? [] : items) {
     const local = itemById.get(ci.id);
     const row = {
       id: ci.id,
@@ -83,6 +83,11 @@ export function applyMasterData(store, { items = [], stock = [] }, branchId) {
     }
   }
   // Stock snapshot: replace this branch's rows wholesale (reference only).
+  // Skipped entirely when the caller proved the payload unchanged —
+  // replacing with [] here would wipe the mirror.
+  if (opts.stock === false) {
+    return { itemsUpserted, variantsUpserted, stockRows: 0, priceChanges };
+  }
   store.stockSnapshot = store.stockSnapshot.filter((s) => s.branch_id !== branchId);
   for (const s of stock) {
     store.stockSnapshot.push({
@@ -100,15 +105,24 @@ export function applyMasterData(store, { items = [], stock = [] }, branchId) {
 // SQL the production path runs through `psql` against local Postgres
 // (same upsert semantics as applyMasterData above). Returned, not executed,
 // so tests can assert on it without a database.
-export function applyToPostgresSql({ items = [], stock = [] }, branchId) {
+export function applyToPostgresSql({ items = [], stock = [] }, branchId, opts = {}) {
   const esc = (v) => (v === null || v === undefined ? "NULL" : `'${String(v).replace(/'/g, "''")}'`);
   const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
   const lines = ["BEGIN;"];
-  for (const ci of items) {
+  // Dec 11 2026 (screen hangs): unchanged rows must not be
+  // rewritten every cycle. The IS DISTINCT FROM guards mean a
+  // pull that changes one price writes one row — no updated_at
+  // churn, no dead tuples for autovacuum, no menu row locks
+  // held against the POS for rows that did not change. The
+  // engine additionally skips whole legs whose payload hash is
+  // unchanged (see engine.pull).
+  for (const ci of opts.menu === false ? [] : items) {
     lines.push(
       `INSERT INTO menu_items (tenant_id, id, category_id, name, name_ur, description, price_paisa, is_available, sort_order, updated_at) ` +
       `VALUES (current_setting('app.tenant_id')::uuid, ${esc(ci.id)}, ${esc(ci.category_id ?? null)}, ${esc(ci.name)}, ${esc(ci.name_ur ?? null)}, ${esc(ci.description ?? null)}, ${num(ci.price_paisa)}, ${ci.is_available ?? true}, ${num(ci.sort_order)}, now()) ` +
-      `ON CONFLICT (id) DO UPDATE SET category_id=EXCLUDED.category_id, name=EXCLUDED.name, name_ur=EXCLUDED.name_ur, description=EXCLUDED.description, price_paisa=EXCLUDED.price_paisa, is_available=EXCLUDED.is_available, sort_order=EXCLUDED.sort_order, updated_at=now();`,
+      `ON CONFLICT (id) DO UPDATE SET category_id=EXCLUDED.category_id, name=EXCLUDED.name, name_ur=EXCLUDED.name_ur, description=EXCLUDED.description, price_paisa=EXCLUDED.price_paisa, is_available=EXCLUDED.is_available, sort_order=EXCLUDED.sort_order, updated_at=now() ` +
+      `WHERE (menu_items.category_id, menu_items.name, menu_items.name_ur, menu_items.description, menu_items.price_paisa, menu_items.is_available, menu_items.sort_order) ` +
+      `IS DISTINCT FROM (EXCLUDED.category_id, EXCLUDED.name, EXCLUDED.name_ur, EXCLUDED.description, EXCLUDED.price_paisa, EXCLUDED.is_available, EXCLUDED.sort_order);`,
     );
     for (const v of ci.variants || []) {
       // A cloud variant can carry a DIFFERENT id than the local row
@@ -122,18 +136,23 @@ export function applyToPostgresSql({ items = [], stock = [] }, branchId) {
       // id-conflict update covering the same-id case.
       lines.push(
         `UPDATE item_variants SET price_paisa=${num(v.price_paisa)}, price_delta_paisa=${num(v.price_delta_paisa)}, sort_order=${num(v.sort_order)} ` +
-        `WHERE tenant_id = current_setting('app.tenant_id')::uuid AND item_id=${esc(ci.id)} AND name=${esc(v.name)} AND id <> ${esc(v.id)};`,
+        `WHERE tenant_id = current_setting('app.tenant_id')::uuid AND item_id=${esc(ci.id)} AND name=${esc(v.name)} AND id <> ${esc(v.id)} ` +
+        `AND (price_paisa, price_delta_paisa, sort_order) IS DISTINCT FROM (${num(v.price_paisa)}, ${num(v.price_delta_paisa)}, ${num(v.sort_order)});`,
       );
       lines.push(
         `INSERT INTO item_variants (tenant_id, id, item_id, name, price_paisa, price_delta_paisa, sort_order) ` +
         `SELECT current_setting('app.tenant_id')::uuid, ${esc(v.id)}, ${esc(ci.id)}, ${esc(v.name)}, ${num(v.price_paisa)}, ${num(v.price_delta_paisa)}, ${num(v.sort_order)} ` +
         `WHERE NOT EXISTS (SELECT 1 FROM item_variants WHERE tenant_id = current_setting('app.tenant_id')::uuid AND item_id=${esc(ci.id)} AND name=${esc(v.name)} AND id <> ${esc(v.id)}) ` +
-        `ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price_paisa=EXCLUDED.price_paisa, price_delta_paisa=EXCLUDED.price_delta_paisa, sort_order=EXCLUDED.sort_order;`,
+        `ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, price_paisa=EXCLUDED.price_paisa, price_delta_paisa=EXCLUDED.price_delta_paisa, sort_order=EXCLUDED.sort_order ` +
+        `WHERE (item_variants.name, item_variants.price_paisa, item_variants.price_delta_paisa, item_variants.sort_order) ` +
+        `IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.price_paisa, EXCLUDED.price_delta_paisa, EXCLUDED.sort_order);`,
       );
     }
   }
-  lines.push(`DELETE FROM sync_stock_snapshot WHERE branch_id = ${esc(branchId)};`);
-  for (const s of stock) {
+  if (opts.stock !== false) {
+    lines.push(`DELETE FROM sync_stock_snapshot WHERE branch_id = ${esc(branchId)};`);
+  }
+  for (const s of opts.stock === false ? [] : stock) {
     lines.push(
       `INSERT INTO sync_stock_snapshot (ingredient_id, branch_id, quantity, stock_value_paisa, low_stock, synced_at) ` +
       `VALUES (${esc(s.ingredient_id ?? s.id)}, ${esc(branchId)}, ${s.quantity ?? s.stock_qty ?? "NULL"}, ${s.stock_value_paisa ?? "NULL"}, ${s.low_stock ? "TRUE" : "FALSE"}, now());`,
@@ -150,7 +169,7 @@ export function applyToPostgresSql({ items = [], stock = [] }, branchId) {
 // any failure aborts the run loudly — the caller writes nothing.
 // The temp SQL file is removed afterwards; the DB password is passed via
 // PGPASSWORD env only, never on the command line or in the SQL.
-export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
+export async function applyPostgresPull(cfg, { items = [], stock = [] }, opts = {}) {
   const db = cfg.localDb;
   if (!db.password) throw new Error("applyPostgresPull: no local DB password (KKR_LOCAL_DB_PASSWORD)");
   const tenantId = cfg.localTenantId || "11111111-1111-1111-1111-111111111111";
@@ -162,7 +181,7 @@ export async function applyPostgresPull(cfg, { items = [], stock = [] }) {
     "CREATE TABLE IF NOT EXISTS sync_stock_snapshot (" +
     "ingredient_id uuid, branch_id uuid, quantity numeric, " +
     "stock_value_paisa bigint, low_stock boolean, synced_at timestamptz);\n";
-  const sql = `SET app.tenant_id = '${tenantId}';\n` + snapshotDdl + applyToPostgresSql({ items, stock }, cfg.branchId);
+  const sql = `SET app.tenant_id = '${tenantId}';\n` + snapshotDdl + applyToPostgresSql({ items, stock }, cfg.branchId, opts);
   const dir = await mkdtemp(path.join(os.tmpdir(), "kkr-pg-pull-"));
   const sqlFile = path.join(dir, "pull.sql");
   await writeFile(sqlFile, sql, "utf8");

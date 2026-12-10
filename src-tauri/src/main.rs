@@ -2345,7 +2345,7 @@ fn open_sync_status(app: AppHandle) -> Result<(), String> {
 // this PC. Sync only copies records to the chosen subdomain — for
 // the AsanAI agent's record answers and for backup — and pulls
 // master data down. It runs in the background (at the chosen
-// interval — hourly by default — plus a manual "Sync now"), and
+// interval — Auto = 30 min — plus a manual "Sync now"), and
 // a failure never blocks the till.
 // Owner (Nov 30 2026): Live (pos.kkrrestaurant.com) is the
 // DEFAULT target and sync is ON by default — nobody should have
@@ -2389,8 +2389,10 @@ struct SyncSettings {
     email: Option<String>,
     enabled: Option<bool>,
     /// Auto-sync interval in minutes (owner, Dec 1 2026): one of
-    /// 15 / 30 / 60 / 120, or 0 = Auto (the safe hourly default).
-    /// Anything else (or missing) means 60.
+    /// 15 / 30 / 60 / 120, or 0 = Auto (30 min since Dec 11
+    /// 2026 — smaller backlog per cycle, lighter cycles; the
+    /// owner's four choices are unchanged).
+    /// Anything else (or missing) means Auto.
     #[serde(rename = "intervalMinutes", default)]
     interval_minutes: Option<u64>,
     /// One-time Live-default migration marker (Nov 30 2026). Once
@@ -2430,22 +2432,25 @@ fn read_sync_settings(app: &AppHandle) -> SyncSettings {
 }
 
 /// Effective auto-sync interval in minutes (owner, Dec 1 2026):
-/// the saved choice (15 / 30 / 60 / 120) or 60 for Auto (0),
+/// the saved choice (15 / 30 / 60 / 120) or 30 for Auto (0),
 /// missing, or anything unknown — the shell never trusts an
-/// unvalidated value, and hourly is the safe default that keeps
-/// the till free of sync load.
+/// unvalidated value. Auto was hourly until Dec 11 2026, when
+/// the sync-cost audit showed long intervals build a backlog
+/// whose single heavy cycle stalls the till screen; 30 min
+/// halves the per-cycle backlog vs hourly. An explicitly saved
+/// 60/120 is still honoured exactly as chosen.
 fn sync_interval_minutes(settings: &SyncSettings) -> u64 {
     match settings.interval_minutes {
         Some(15) => 15,
         Some(30) => 30,
         Some(60) => 60,
         Some(120) => 120,
-        _ => 60,
+        _ => 30,
     }
 }
 
 /// Stored interval value, normalized on save: the four choices
-/// and Auto (0) are kept as-is; anything else becomes 60.
+/// and Auto (0) are kept as-is; anything else becomes Auto (0).
 fn normalize_interval_minutes(value: Option<u64>) -> u64 {
     match value {
         Some(0) => 0,
@@ -2453,7 +2458,7 @@ fn normalize_interval_minutes(value: Option<u64>) -> u64 {
         Some(30) => 30,
         Some(60) => 60,
         Some(120) => 120,
-        _ => 60,
+        _ => 0,
     }
 }
 
@@ -2790,7 +2795,7 @@ fn run_full_sync(app: &AppHandle) {
 
 /// Background auto-sync: first run ~1 minute after the sidecars are
 /// up, then at the chosen interval (owner, Dec 1 2026: 15 / 30 /
-/// 60 / 120 minutes or Auto — hourly by default, so the till
+/// 60 / 120 minutes or Auto = 30 min, so the till
 /// stays free of sync load) — ON by default (owner, Nov 30 2026);
 /// the settings toggle can still turn it off. Reads the settings
 /// fresh each cycle so the toggle and the interval take effect
@@ -3429,7 +3434,7 @@ fn main() {
                 }
                 // Server sync (owner, Nov 28): background loop, first
                 // run ~1 min from now, then at the chosen interval
-                // (hourly by default) — ON by default with Live as
+                // (Auto = 30 min) — ON by default with Live as
                 // the target (owner, Nov 30).
                 // Started last so it never competes with first-run
                 // provisioning.

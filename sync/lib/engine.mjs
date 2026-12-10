@@ -24,6 +24,7 @@
 // till, and last_synced advances ONLY on a successful run — agent
 // answers carry that stamp, so it must never pretend to be fresh.
 import os from "node:os";
+import { createHash } from "node:crypto";
 import { applyVerdicts, login, makeClient } from "./cloudClient.mjs";
 import { chunk, readOutbox, SALES_KINDS, splitOps, writeOutbox } from "./outboxStore.mjs";
 import { applyMasterData, applyPostgresPull, readLocalStore, writeLocalStore } from "./localStore.mjs";
@@ -63,22 +64,92 @@ export async function ensureAuth(cfg) {
   );
 }
 
+// Push time budget (Dec 11 2026, "sync b 2 gnty ka h phr b" +
+// screen hangs): a cycle must be BOUNDED. Before this, a big
+// backlog drained until the shell killed the child at 900 s —
+// and because the outbox write-back happened only at the very
+// end, the kill threw away ALL progress: next cycle re-pushed
+// everything (server dedupes, time burns), hit the kill again,
+// and the backlog never drained while the till PC carried a
+// 15-minute heavy cycle every interval. A per-batch timeout
+// (60 s) had the same all-or-nothing flaw. Now: drain for at
+// most the budget (default 4 min, KKR_SYNC_PUSH_BUDGET_MS),
+// persist the outbox after EVERY batch that resolves ops, and
+// leave the remainder queued for the next cycle. The first
+// batch always runs, so every cycle makes progress.
+export const DEFAULT_PUSH_BUDGET_MS = 240_000;
+class StopDrain extends Error {}
+
 export async function push(cfg, client) {
+  const pushStartedAt = Date.now();
+  const budgetMs =
+    cfg.pushBudgetMs ?? Number(process.env.KKR_SYNC_PUSH_BUDGET_MS || DEFAULT_PUSH_BUDGET_MS);
   const outbox = await readOutbox(cfg.paths.outbox);
+
+  // Resurrection guard (owner, Dec 11 2026: a PAID order came
+  // back in open orders; he had to void it to close the
+  // session). The bridge queues an open/held op when the order
+  // is open and a paid op (same clientRef) when it is paid. If
+  // the open op is kept by a verdict (e.g. STALE_SESSION) while
+  // the paid op lands, the kept open op would re-drain next
+  // cycle and re-offer the order as open. A paid op carries
+  // the full lines + payments, so it supersedes any open/held
+  // snapshot of the same order: drop those before draining,
+  // and sweep again whenever a paid op resolves.
+  const paidRefs = new Set(
+    outbox.ops
+      .filter((q) => q.op?.kind === "offline_sale" && q.op?.finalStatus === "paid")
+      .map((q) => q.op.clientRef),
+  );
+  const notes = [];
+  let superseded = 0;
+  outbox.ops = outbox.ops.filter((q) => {
+    if (
+      q.op?.kind === "offline_sale" &&
+      (q.op?.finalStatus === "open" || q.op?.finalStatus === "held") &&
+      paidRefs.has(q.op.clientRef)
+    ) {
+      superseded++;
+      return false;
+    }
+    return true;
+  });
+  if (superseded > 0) {
+    notes.push(`dropped ${superseded} superseded open/held op(s) — a paid op for the same order is queued`);
+  }
+
   const { sales, session } = splitOps(outbox.ops);
   const total = sales.length + session.length;
-  if (total === 0) return { attempted: 0, created: 0, duplicates: 0, failed: 0, kept: 0, held: 0, heldReason: null, notes: [], results: [] };
+  if (total === 0) {
+    if (superseded > 0) {
+      await writeOutbox(cfg.paths.outbox, { ops: outbox.ops, lastSyncAt: new Date().toISOString() });
+    }
+    return { attempted: 0, created: 0, duplicates: 0, failed: 0, kept: outbox.ops.length, held: 0, heldReason: null, deferred: 0, superseded, notes, results: [] };
+  }
 
   // Backup BEFORE any push (rule: backup first, then push) —
-  // but only when the outbox changed since the last backup
-  // (owner, Dec 1 2026: a full pg_dump every cycle while a
-  // stuck outbox never emptied saturated the till PC).
+  // time-gated inside runBackup (at most once per 6 h; always
+  // when no usable backup exists). See backup.mjs.
   const backup = await runBackup(cfg, outbox.ops);
 
-  let created = 0, duplicates = 0, failed = 0;
-  const notes = [];
+  let created = 0, duplicates = 0, failed = 0, resolvedTotal = 0;
   const allResults = [];
-  const remaining = [...outbox.ops.filter((q) => q.failed)]; // held ops stay, untouched
+  const heldFailed = [...outbox.ops.filter((q) => q.failed)]; // held ops stay, untouched
+  const remaining = []; // kept/failed/waiting from attempted batches
+  const pending = new Set([...sales, ...session]); // not yet attempted
+  const order = new Map(outbox.ops.map((q, i) => [q, i]));
+  let batchesRun = 0;
+  let pushError = null;
+
+  const remainingNow = () =>
+    [...heldFailed, ...remaining, ...pending].sort(
+      (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
+    );
+  // Persist progress after each batch: a shell kill or crash
+  // after this point can never re-push what already landed.
+  const persist = async () => {
+    await writeOutbox(cfg.paths.outbox, { ops: remainingNow(), lastSyncAt: new Date().toISOString() });
+  };
 
   const tally = (batch, results) => {
     const v = applyVerdicts(batch, results);
@@ -88,10 +159,70 @@ export async function push(cfg, client) {
     // ALREADY_PAID resolves but counts as neither created nor duplicate.
     created += v.resolved.filter((q) => byRef.get(q.op.clientRef)?.status === "error").length;
     failed += v.failed.length;
+    resolvedTotal += v.resolved.length;
     notes.push(...v.notes);
+    for (const q of batch) pending.delete(q);
     remaining.push(...v.kept, ...v.failed);
     allResults.push(...results);
+    // Resurrection sweep: a paid op that just landed supersedes
+    // any open/held snapshot of the same order still queued
+    // (kept by an earlier verdict, or not yet attempted).
+    const landedPaidRefs = new Set(
+      v.resolved
+        .filter((q) => q.op?.kind === "offline_sale" && q.op?.finalStatus === "paid")
+        .map((q) => q.op.clientRef),
+    );
+    if (landedPaidRefs.size > 0) {
+      for (const q of [...pending]) {
+        if (q.op?.kind === "offline_sale" && q.op?.finalStatus !== "paid" && landedPaidRefs.has(q.op.clientRef)) {
+          pending.delete(q);
+          superseded++;
+        }
+      }
+      for (let i = remaining.length - 1; i >= 0; i--) {
+        const q = remaining[i];
+        if (q.op?.kind === "offline_sale" && q.op?.finalStatus !== "paid" && landedPaidRefs.has(q.op.clientRef)) {
+          remaining.splice(i, 1);
+          superseded++;
+        }
+      }
+    }
     return v;
+  };
+
+  // One batch: budget-checked (except the first), error-isolated.
+  // A batch failure after some progress stops the drain and
+  // keeps everything queued — it never throws away landed work.
+  // A failure on the very first batch with nothing resolved
+  // still throws, so auth/unreachable surfaces as before.
+  const runBatch = async (send, batch) => {
+    if (batch.length === 0) return null;
+    if (batchesRun > 0 && Date.now() - pushStartedAt > budgetMs) {
+      throw new StopDrain("budget");
+    }
+    let results;
+    try {
+      ({ results } = await send(batch.map((q) => q.op)));
+    } catch (e) {
+      if (batchesRun === 0 && resolvedTotal === 0) throw e;
+      pushError = e.message;
+      notes.push(`push stopped after ${resolvedTotal} landed op(s): ${e.message} — remainder stays queued`);
+      throw new StopDrain("error");
+    }
+    batchesRun++;
+    const v = tally(batch, results);
+    if (v.resolved.length > 0) await persist();
+    // Fold session verdicts into tracking immediately: if the
+    // shell kills us later this cycle, the session mapping the
+    // next cycle needs is already on disk.
+    if (
+      typeof cfg.onBatchResults === "function" &&
+      batch.some((q) => q.op?.kind === "session_open" || q.op?.kind === "session_close")
+    ) {
+      try { await cfg.onBatchResults(results); } catch { /* end-of-push recordResults still runs */ }
+    }
+    await batchPause();
+    return results;
   };
 
   // --- Per-local-session drain, oldest session first. A sale's
@@ -138,11 +269,6 @@ export async function push(cfg, client) {
     } else {
       sessionRest.push(q);
     }
-  }
-  for (const batch of chunk(preClose, cfg.batchSize)) {
-    const { results } = await client.pushSessionOps(batch.map((q) => q.op));
-    tally(batch, results);
-    await batchPause();
   }
 
   // Group key: the local session an op belongs to. Ops whose
@@ -194,16 +320,14 @@ export async function push(cfg, client) {
 
   const drainGroup = async (bucket) => {
     for (const batch of chunk(bucket.opens, cfg.batchSize)) {
-      const { results } = await client.pushSessionOps(batch.map((q) => q.op));
+      const results = await runBatch((ops) => client.pushSessionOps(ops), batch);
       const byRef = new Map(batch.map((q) => [q.op.clientRef, q.op]));
-      for (const r of results) {
+      for (const r of results ?? []) {
         const op = byRef.get(r.clientRef);
         if (op?.localSessionId && r.sessionId) {
           sessionMap.set(op.localSessionId, r.sessionId);
         }
       }
-      tally(batch, results);
-      await batchPause();
     }
     // Rewrite session ids from the mapping. A sale whose session
     // never landed (its session_open failed or is missing) WAITS
@@ -219,6 +343,7 @@ export async function push(cfg, client) {
     const mapped = bucket.key ? sessionMap.get(bucket.key) : undefined;
     const readySales = [];
     for (const q of bucket.sales) {
+      if (!pending.has(q)) continue; // superseded by a landed paid op
       const sid = q.op.tillSessionId;
       if (mapped) {
         if (sid !== mapped) q.op = { ...q.op, tillSessionId: mapped };
@@ -226,6 +351,7 @@ export async function push(cfg, client) {
       } else if (typeof sid === "string" && sid.startsWith("local:")) {
         q.attempts = (q.attempts || 0) + 1;
         q.lastError = "waiting for its till session to land on the server first";
+        pending.delete(q);
         remaining.push(q);
         notes.push(`sale ${q.op.clientRef} held: session ${sid} not on server yet`);
       } else {
@@ -239,39 +365,55 @@ export async function push(cfg, client) {
       }
     }
     for (const batch of chunk(readySales, cfg.batchSize)) {
-      const { results } = await client.pushSales(batch.map((q) => q.op));
-      tally(batch, results);
-      await batchPause();
+      await runBatch((ops) => client.pushSales(ops), batch);
     }
-    for (const batch of chunk(bucket.others, cfg.batchSize)) {
-      const { results } = await client.pushSessionOps(batch.map((q) => q.op));
-      tally(batch, results);
-      await batchPause();
+    for (const batch of chunk(bucket.others.filter((q) => pending.has(q)), cfg.batchSize)) {
+      await runBatch((ops) => client.pushSessionOps(ops), batch);
     }
   };
 
-  for (const bucket of orderedGroups) await drainGroup(bucket);
-  await drainGroup(ungrouped);
-  // Preserve original order for whatever stays queued.
-  const order = new Map(outbox.ops.map((q, i) => [q.op.clientRef, i]));
-  remaining.sort((a, b) => (order.get(a.op.clientRef) ?? 0) - (order.get(b.op.clientRef) ?? 0));
-  await writeOutbox(cfg.paths.outbox, { ops: remaining, lastSyncAt: new Date().toISOString() });
+  let deferred = 0;
+  try {
+    for (const batch of chunk(preClose, cfg.batchSize)) {
+      await runBatch((ops) => client.pushSessionOps(ops), batch);
+    }
+    for (const bucket of orderedGroups) await drainGroup(bucket);
+    await drainGroup(ungrouped);
+  } catch (e) {
+    if (!(e instanceof StopDrain)) throw e;
+    deferred = pending.size;
+    if (e.message === "budget") {
+      notes.push(
+        `push time budget (${Math.round(budgetMs / 1000)}s) reached — ${deferred} op(s) deferred to the next cycle`,
+      );
+    }
+  }
+  const finalRemaining = remainingNow();
+  await writeOutbox(cfg.paths.outbox, { ops: finalRemaining, lastSyncAt: new Date().toISOString() });
   // Held sales (owner, Dec 1 2026): sales still queued because
   // the target session state is not ready (STALE_SESSION /
-  // SESSION_CLOSED / waiting for their session to land). They
-  // must surface in the sync status — a run that landed
-  // nothing must never read as plain "connected".
-  const heldSales = remaining.filter(
+  // SESSION_CLOSED / waiting for their session to land) — plus
+  // budget-deferred sales. They must surface in the sync
+  // status — a run that landed nothing (or only part) must
+  // never read as plain "connected".
+  const heldSales = finalRemaining.filter(
     (q) => SALES_KINDS.has(q.op.kind) && !q.failed,
   );
   return {
-    attempted: total,
+    attempted: total - deferred,
     created,
     duplicates,
     failed,
-    kept: remaining.length,
+    kept: finalRemaining.length,
     held: heldSales.length,
-    heldReason: heldSales.length ? (heldSales[0].lastError ?? null) : null,
+    heldReason: heldSales.length
+      ? (deferred > 0
+          ? `sync time budget reached — ${deferred} op(s) land next cycle`
+          : (heldSales[0].lastError ?? null))
+      : null,
+    deferred,
+    superseded,
+    pushError,
     notes,
     backup: backup.file,
     backupSkipped: backup.skipped === true,
@@ -284,10 +426,12 @@ export async function pull(cfg, client) {
   const { items } = await client.getMenuItems();
   let stock = [];
   let stockSkipped = null;
+  let stockFetched = false;
   if (cfg.branchId && !cfg.branchId.startsWith("REPLACE")) {
     try {
       const res = await client.getStock(cfg.branchId);
       stock = res.stock || [];
+      stockFetched = true;
     } catch (e) {
       // The stock endpoint needs the inventory.stock_page permission,
       // which a cashier sync account does not have (verified against
@@ -301,16 +445,61 @@ export async function pull(cfg, client) {
       stockSkipped = String(e?.message || e);
     }
   }
-  const applied = applyMasterData(store, { items: items || [], stock }, cfg.branchId);
+  // Hash-skip (Dec 11 2026): most cycles the menu (and often
+  // the stock snapshot) is byte-identical to last cycle, yet
+  // the old pull rewrote all 143 items + variants + the stock
+  // snapshot in one Postgres transaction every cycle. Compare
+  // payload hashes against the last APPLIED pull (stamped in
+  // the JSON store only after the Postgres apply succeeds, so
+  // a failed apply retries next cycle) and skip unchanged
+  // legs entirely. A leg is re-applied at least daily even
+  // when unchanged, so a restored/reset local DB self-heals
+  // within a day. Pull NEVER touches orders — master data only.
+  const hashOf = (v) => createHash("sha256").update(JSON.stringify(v ?? null)).digest("hex");
+  const menuHash = hashOf(items || []);
+  const stockHash = stockFetched ? hashOf(stock) : null;
+  const meta = store.pullMeta ?? {};
+  const DAY_MS = 86_400_000;
+  const legChanged = (hash, prevHash, prevAt) =>
+    hash !== prevHash || !Number.isFinite(Date.parse(prevAt ?? "")) || Date.now() - Date.parse(prevAt) > DAY_MS;
+  const menuChanged = legChanged(menuHash, meta.menuHash, meta.menuAt);
+  const stockChanged = stockFetched && legChanged(stockHash, meta.stockHash, meta.stockAt);
+  if (!menuChanged && !stockChanged) {
+    return {
+      items: 0, variants: 0, stockRows: 0, priceChanges: [],
+      stockSkipped, pg: null, skipped: true,
+    };
+  }
+  const applied = applyMasterData(
+    store,
+    { items: items || [], stock },
+    cfg.branchId,
+    { menu: menuChanged, stock: stockChanged },
+  );
   let pg = null;
   if (cfg.localDb.password) {
     // Real Postgres path (Phase 3): apply the SAME upserts to local
     // Postgres BEFORE the JSON mirror is written, so a psql failure
     // leaves both stores untouched (no half-synced state).
-    pg = await applyPostgresPull(cfg, { items: items || [], stock });
+    pg = await applyPostgresPull(
+      cfg,
+      { items: items || [], stock },
+      { menu: menuChanged, stock: stockChanged },
+    );
   }
+  const nowIso = new Date().toISOString();
+  store.pullMeta = {
+    menuHash: menuChanged ? menuHash : meta.menuHash,
+    menuAt: menuChanged ? nowIso : meta.menuAt,
+    stockHash: stockChanged ? stockHash : meta.stockHash,
+    stockAt: stockChanged ? nowIso : meta.stockAt,
+  };
   await writeLocalStore(cfg.paths.localStore, store);
-  return { items: applied.itemsUpserted, variants: applied.variantsUpserted, stockRows: applied.stockRows, priceChanges: applied.priceChanges, stockSkipped, pg };
+  return {
+    items: applied.itemsUpserted, variants: applied.variantsUpserted,
+    stockRows: applied.stockRows, priceChanges: applied.priceChanges,
+    stockSkipped, pg, skipped: false,
+  };
 }
 
 export async function runSync(cfg, mode = "full") {
@@ -361,6 +550,9 @@ export async function runSync(cfg, mode = "full") {
     }
 
     if (mode === "push" || mode === "full") {
+      if (cfg.localDb.password) {
+        cfg.onBatchResults = (results) => recordResults(cfg, results);
+      }
       result.push = await push(cfg, client);
       if (cfg.localDb.password && result.push.results?.length) {
         // Fold verdicts into the bridge tracking (server order /

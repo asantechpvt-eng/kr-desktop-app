@@ -8,11 +8,18 @@
 //
 // Owner (Dec 1 2026): a full dump before EVERY 5-minute cycle —
 // while a stuck outbox never emptied — saturated the till PC.
-// The dump now runs only when the outbox CONTENT changed since
-// the last backup (marker file in the backups dir, keyed by a
-// fingerprint of the op identities). New/changed ops always get
-// a fresh pre-push dump; an unchanged stuck outbox does not
-// re-dump every cycle.
+// The dump then ran only when the outbox CONTENT changed since
+// the last backup. That still meant a FULL pg_dump of the whole
+// growing DB on every busy cycle (new sales change the outbox
+// every cycle), competing for disk/CPU with the POS Postgres on
+// the same PC — a prime suspect in the Dec 11 2026 "screen
+// hangs" report. The push itself is the cloud copy, so the
+// pre-push dump is belt-and-braces disaster cover, not a
+// per-cycle need: it now runs at most once per
+// KKR_SYNC_BACKUP_MIN_INTERVAL_HOURS (default 6 h). A dump
+// still always runs when no usable backup exists (first push
+// ever, or the marker's file was pruned/lost) — a backlog that
+// has never been backed up is never pushed without one.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -78,10 +85,21 @@ export async function runBackup(cfg, outboxOps) {
   }
   const fingerprint = outboxFingerprint(ops);
   const marker = await readMarker(dir);
-  if (marker?.fingerprint === fingerprint && marker?.file) {
+  const minIntervalMs =
+    cfg.backupMinIntervalMs ??
+    Number(process.env.KKR_SYNC_BACKUP_MIN_INTERVAL_HOURS || 6) * 3_600_000;
+  if (marker?.file) {
     const exists = await stat(marker.file).then(() => true).catch(() => false);
-    if (exists) {
+    if (exists && marker.fingerprint === fingerprint) {
       return { file: marker.file, kind: "skipped-unchanged", skipped: true };
+    }
+    // Time gate (Dec 11 2026): a recent dump already covers this
+    // backlog's disaster case; the ops themselves land on the
+    // cloud via the push. Dump again only once the last one is
+    // older than the minimum interval.
+    const markerAt = Date.parse(marker.at ?? "");
+    if (exists && Number.isFinite(markerAt) && Date.now() - markerAt < minIntervalMs) {
+      return { file: marker.file, kind: "skipped-recent", skipped: true };
     }
   }
   const base = `kkr-local-${stamp()}`;
@@ -93,7 +111,10 @@ export async function runBackup(cfg, outboxOps) {
       await execFileAsync(pgTool("pg_dump"), [
         "-h", cfg.localDb.host, "-p", String(cfg.localDb.port),
         "-U", cfg.localDb.user, "-d", cfg.localDb.database,
-        "-F", "c", "-f", target,
+        // -Z 1: fastest compression. The dump shares the till PC
+        // with the live POS; CPU/IO time matters far more than
+        // dump file size (retention still bounds disk use).
+        "-F", "c", "-Z", "1", "-f", target,
       ], { env, timeout: 120_000 });
       await pruneBackups(dir, cfg.keepBackups);
       await writeMarker(dir, { fingerprint, file: target, at: new Date().toISOString() });
@@ -108,7 +129,7 @@ export async function runBackup(cfg, outboxOps) {
   try { snap.outbox = JSON.parse(await readFile(cfg.paths.outbox, "utf8")); } catch { snap.outbox = null; }
   try { snap.store = JSON.parse(await readFile(cfg.paths.localStore, "utf8")); } catch { snap.store = null; }
   const target = path.join(dir, `${base}.json-snapshot`);
-  await writeFile(target, JSON.stringify(snap, null, 2), "utf8");
+  await writeFile(target, JSON.stringify(snap), "utf8");
   await pruneBackups(dir, cfg.keepBackups);
   await writeMarker(dir, { fingerprint, file: target, at: new Date().toISOString() });
   return { file: target, kind: "json-snapshot" };

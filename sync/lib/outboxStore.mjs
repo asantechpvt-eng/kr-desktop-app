@@ -18,7 +18,10 @@ export async function readOutbox(outboxPath) {
 
 export async function writeOutbox(outboxPath, state) {
   await mkdir(path.dirname(outboxPath), { recursive: true });
-  await writeFile(outboxPath, JSON.stringify(state, null, 2) + "\n", "utf8");
+  // Compact: the outbox is rewritten after every push batch
+  // (progress persistence, Dec 11 2026); pretty-printing a
+  // multi-MB backlog each time is pure disk/AV churn.
+  await writeFile(outboxPath, JSON.stringify(state) + "\n", "utf8");
 }
 
 // Split ops into the two drains the server expects, preserving order.

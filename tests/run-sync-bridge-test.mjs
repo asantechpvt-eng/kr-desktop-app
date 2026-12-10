@@ -777,14 +777,15 @@ const opsB = [...opsA, { op: { clientRef: "b-2", kind: "offline_sale", finalStat
 const backup3 = await runBackup(cfg6, opsB);
 const marker6 = JSON.parse(await readFile(path.join(backups6, "backup-marker.json"), "utf8"));
 
-check("backup: unchanged outbox skips the dump; changed outbox dumps again", () => {
+check("backup: unchanged skips; changed-but-recent skips (6h gate, Dec 11 2026)", () => {
   assert.equal(backup1.skipped, undefined);
   assert.equal(backup2.skipped, true);
   assert.equal(backup2.file, backup1.file);
-  assert.equal(backup3.skipped, undefined);
-  // Same-second runs share a stamp filename; the marker is the
-  // proof the third run really dumped the changed outbox.
-  assert.equal(marker6.fingerprint, outboxFingerprint(opsB));
+  // Dec 11 2026: a changed outbox no longer re-dumps every
+  // busy cycle — the last dump is minutes old, so it covers
+  // the disaster case and the push is the cloud copy.
+  assert.equal(backup3.skipped, true);
+  assert.equal(marker6.fingerprint, outboxFingerprint(opsA));
   // Attempts churn alone does not change the fingerprint.
   assert.equal(
     outboxFingerprint(opsA),

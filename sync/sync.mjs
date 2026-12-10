@@ -63,7 +63,30 @@ if (mode === "check") {
 console.log(`[sync] ${mode} -> ${cfg.baseUrl} (tenant ${cfg.tenant})`);
 try {
   const result = await runSync(cfg, mode);
-  console.log(JSON.stringify(result, null, 2));
+  // Compact summary only: sync.log is append-only, and the
+  // full result (every verdict + note) made it grow by
+  // megabytes on backlog cycles (Dec 11 2026 cost audit).
+  console.log(JSON.stringify({
+    mode: result.mode,
+    at: result.at,
+    bridge: result.bridge
+      ? { queued: result.bridge.queued, skipped: result.bridge.skipped, fetched: result.bridge.fetched, notes: (result.bridge.notes ?? []).slice(0, 20) }
+      : null,
+    push: result.push
+      ? {
+          attempted: result.push.attempted, created: result.push.created,
+          duplicates: result.push.duplicates, failed: result.push.failed,
+          kept: result.push.kept, held: result.push.held,
+          deferred: result.push.deferred ?? 0, superseded: result.push.superseded ?? 0,
+          backupSkipped: result.push.backupSkipped ?? null,
+          pushError: result.push.pushError ?? null,
+          notes: (result.push.notes ?? []).slice(0, 20),
+        }
+      : null,
+    pull: result.pull
+      ? { items: result.pull.items, stockRows: result.pull.stockRows, skipped: result.pull.skipped ?? false, stockSkipped: result.pull.stockSkipped ?? null }
+      : null,
+  }));
   console.log(`[sync] done — last synced: ${result.at}`);
 } catch (e) {
   console.error(`[sync] FAILED: ${e.message}`);
