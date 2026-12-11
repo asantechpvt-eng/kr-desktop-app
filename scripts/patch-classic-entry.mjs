@@ -1267,7 +1267,13 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
         // Function keys work from fields too (the till-wide rule).
         if (st.mappedKeys.includes(e.key)) return;
         id = e.key === "F1" ? "help" : "new-order";
-      } else if (e.altKey && !typing) {
+      } else if (e.altKey) {
+        // Alt+letter never types into a field (the browser inserts
+        // no character for an Alt combo; Ctrl+Alt/AltGr is already
+        // excluded above), so Alt shortcuts fire from fields too —
+        // owner, Dec 12 2026: Alt+V (View all) did nothing with the
+        // cursor in the Code field. Bare keys that DO type
+        // (+/-/Delete/numpad/Enter) keep their typing guards below.
         id = ALT_KEYS[e.key.toLowerCase()] ?? null;
       } else if (!e.altKey && (!typing || entryField)) {
         if (e.key === "+" || e.key === "=") id = "qty-plus";

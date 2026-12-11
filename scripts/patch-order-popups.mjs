@@ -334,16 +334,11 @@ const EDITS = [
       const k = e.key.toLowerCase();
       if (k !== "r" && k !== "v" && k !== "w" && k !== "t") return;
       if (document.documentElement.style.overflow === "hidden") return;
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.tagName === "SELECT" ||
-          t.isContentEditable)
-      ) {
-        return;
-      }
+      // Alt+letter never types into a field (the browser inserts no
+      // character for an Alt combo), so these fire from fields too —
+      // owner, Dec 12 2026: Alt+V (View all) did nothing with the
+      // cursor in a field. Open dialogs still keep their keys (the
+      // check below); the scroll-lock guard above still applies.
       if (
         savedOrdersOpen ||
         recentAllOpen ||
