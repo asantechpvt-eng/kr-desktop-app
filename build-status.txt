@@ -1,7 +1,7 @@
 build-status: failure
 ref: refs/tags/v2.54.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/48742621581
-at: 2026-12-11 08:27:41 +00:00
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/48748364382
+at: 2026-12-11 09:03:06 +00:00
 steps: checkout=success rust=success node=success tauri_cli=success clone_pos=success patch_realtime=success patch_version=success patch_license=success patch_qr=success patch_sync=success patch_radius=success patch_ui=success patch_resize=success patch_popup=success patch_demand=success patch_demand_auto=success patch_reset=success patch_design2=success patch_date=success patch_cancel=success patch_entry=success patch_price=success patch_sameorder=success patch_mismatch=success patch_punch=success patch_connect=success pos_build=success tauri_build=success stage=success nsis_install=success nsis=success smoke=success upload=failure sign=skipped publish_update=skipped
 
 ----- pos-build.log (error lines) -----
@@ -219,8 +219,8 @@ added 21 packages in 3s
    Compiling cookie v0.18.3
    Compiling flate2 v1.1.11
    Compiling crossbeam-channel v0.5.17
-   Compiling block-buffer v0.12.1
    Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
    Compiling miniz_oxide v0.8.9
    Compiling tauri v2.12.7
    Compiling fdeflate v0.3.7
@@ -237,40 +237,40 @@ added 21 packages in 3s
    Compiling tauri-plugin v2.7.4
    Compiling http-body v1.1.0
    Compiling futures-macro v0.3.34
-   Compiling rustls v0.23.46
-   Compiling slab v0.4.12
-   Compiling cpufeatures v0.3.1
-   Compiling wry v0.57.4
+   Compiling httparse v1.10.1
    Compiling muda v0.20.0
    Compiling futures-task v0.3.34
-   Compiling tauri-runtime v2.12.4
-   Compiling httparse v1.10.1
+   Compiling rustls v0.23.46
    Compiling byteorder v1.5.0
-   Compiling ico v0.6.0
+   Compiling cpufeatures v0.3.1
+   Compiling wry v0.57.4
+   Compiling tauri-runtime v2.12.4
+   Compiling slab v0.4.12
    Compiling futures-util v0.3.34
    Compiling sha2 v0.11.2
+   Compiling ico v0.6.0
    Compiling rustls-webpki v0.103.17
    Compiling keyboard-types v0.8.3
    Compiling generic-array v0.14.7
+   Compiling try-lock v0.2.5
    Compiling tray-icon v0.25.1
+   Compiling tower-service v0.3.3
+   Compiling option-ext v0.2.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling subtle v2.6.1
    Compiling tauri-runtime-wry v2.12.5
    Compiling getrandom v0.3.4
-   Compiling option-ext v0.2.0
-   Compiling tower-service v0.3.3
-   Compiling subtle v2.6.1
-   Compiling unicode-segmentation v1.13.3
-   Compiling try-lock v0.2.5
-   Compiling want v0.3.2
    Compiling tao v0.37.3
    Compiling dirs-sys v0.5.0
+   Compiling want v0.3.2
    Compiling vswhom v0.1.0
    Compiling tauri-codegen v2.7.6
    Compiling softbuffer v0.4.8
    Compiling rustc_version v0.4.1
    Compiling winreg v0.56.0
    Compiling serialize-to-javascript-impl v0.1.2
-   Compiling atomic-waker v1.1.2
    Compiling windows_x86_64_msvc v0.53.1
+   Compiling atomic-waker v1.1.2
    Compiling hyper v1.13.0
    Compiling serialize-to-javascript v0.1.2
    Compiling embed-resource v3.0.12
@@ -278,19 +278,19 @@ added 21 packages in 3s
    Compiling dirs v7.0.0
    Compiling window-vibrancy v0.8.1
    Compiling constant_time_eq v0.6.2
-   Compiling sync_wrapper v1.0.2
    Compiling futures-channel v0.3.34
+   Compiling sync_wrapper v1.0.2
    Compiling windows-registry v0.6.1
    Compiling serde_repr v0.1.21
+   Compiling ipnet v2.12.2
    Compiling tower-layer v0.3.3
    Compiling mime v0.3.18
-   Compiling ipnet v2.12.2
-   Compiling hyper-util v0.1.21
    Compiling tower v0.5.3
+   Compiling hyper-util v0.1.21
    Compiling tauri-winres v0.3.7
    Compiling tokio-rustls v0.26.6
-   Compiling tauri-plugin-updater v2.14.1
    Compiling tauri-plugin-shell v2.6.0
+   Compiling tauri-plugin-updater v2.14.1
    Compiling encoding_rs v0.8.44
    Compiling cargo_toml v1.0.1
    Compiling futures-sink v0.3.34
@@ -308,8 +308,8 @@ added 21 packages in 3s
    Compiling multiversion_no_op v1.0.0
    Compiling core_detect v1.0.0
    Compiling typed-path v0.13.0
-   Compiling zip v9.8.2
    Compiling tempfile v3.27.0
+   Compiling zip v9.8.2
    Compiling reqwest v0.13.5
    Compiling digest v0.10.7
    Compiling windows-sys v0.60.2
@@ -330,7 +330,7 @@ warning: use of deprecated method `tauri_plugin_shell::Shell::<R>::open`: Use ta
      = note: `#[warn(deprecated)]` on by default
 
 warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
-    Finished `release` profile [optimized] target(s) in 8m 44s
+    Finished `release` profile [optimized] target(s) in 7m 01s
        Built application at: D:\a\kr-desktop-app\kr-desktop-app\src-tauri\target\release\kkr-desktop-pos.exe
 
 ----- stage.log (last 120 lines) -----
@@ -339,18 +339,18 @@ warning: `kkr-desktop-pos` (bin "kkr-desktop-pos") generated 1 warning
 
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
-d----          12/11/2026  8:23 AM                node
-d----          12/11/2026  8:23 AM                pos-server
-d----          12/11/2026  8:23 AM                realtime
-d----          12/11/2026  8:23 AM                postgres
-d----          12/11/2026  8:23 AM                db-init
-d----          12/11/2026  8:23 AM                media
+d----          12/11/2026  8:59 AM                node
+d----          12/11/2026  8:59 AM                pos-server
+d----          12/11/2026  8:59 AM                realtime
+d----          12/11/2026  8:59 AM                postgres
+d----          12/11/2026  8:59 AM                db-init
+d----          12/11/2026  8:59 AM                media
 
     Directory: D:\a\kr-desktop-app\kr-desktop-app\installer\package\resources\sync
 
 Mode                 LastWriteTime         Length Name
 ----                 -------------         ------ ----
-d----          12/11/2026  8:23 AM                lib
+d----          12/11/2026  8:59 AM                lib
 Staged 116 media files
 Staged sync engine
 
@@ -372,10 +372,10 @@ EXE header size:               51200 / 38912 bytes
 Install code:                          (1015086 bytes)
 Install data:                          (318025833 bytes)
 Uninstall code+data:                   (30442 bytes)
-Compressed data:            76375682 / 319071361 bytes
-CRC (0xB25F2A79):                  4 / 4 bytes
+Compressed data:            76384533 / 319071361 bytes
+CRC (0x17321FB4):                  4 / 4 bytes
 
-Total size:                 76426886 / 319110277 bytes (23.9%)
+Total size:                 76435737 / 319110277 bytes (23.9%)
 
 ----- smoke.log (last 120 lines) -----
 psql:D:/a/kr-desktop-app/kr-desktop-app/installer/package/resources/db-init/054_custom_ingredients_recipes.sql:92: NOTICE:  constraint "recipe_lines_kind_check" of relation "recipe_lines" does not exist, skipping
@@ -488,12 +488,12 @@ SMOKE MOBILE HEADER OK
 SMOKE LOGIN OK
 SMOKE OK: DB up, migrations applied, realtime health 200, login 200, CSS present, owner login POST 200
 ----- pg.log (last 30 lines) -----
-2026-12-11 08:27:19.912 UTC [1244] LOG:  starting PostgreSQL 16.4, compiled by Visual C++ build 1940, 64-bit
-2026-12-11 08:27:19.916 UTC [1244] LOG:  listening on IPv6 address "::1", port 55432
-2026-12-11 08:27:19.916 UTC [1244] LOG:  listening on IPv4 address "127.0.0.1", port 55432
-2026-12-11 08:27:19.960 UTC [1788] LOG:  database system was shut down at 2026-12-11 08:27:19 UTC
-2026-12-11 08:27:19.970 UTC [1244] LOG:  database system is ready to accept connections
-2026-12-11 08:27:40.187 UTC [8676] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
+2026-12-11 09:02:48.045 UTC [5820] LOG:  starting PostgreSQL 16.4, compiled by Visual C++ build 1940, 64-bit
+2026-12-11 09:02:48.048 UTC [5820] LOG:  listening on IPv6 address "::1", port 55432
+2026-12-11 09:02:48.048 UTC [5820] LOG:  listening on IPv4 address "127.0.0.1", port 55432
+2026-12-11 09:02:48.083 UTC [6744] LOG:  database system was shut down at 2026-12-11 09:02:47 UTC
+2026-12-11 09:02:48.091 UTC [5820] LOG:  database system is ready to accept connections
+2026-12-11 09:03:04.896 UTC [1236] LOG:  could not receive data from client: An existing connection was forcibly closed by the remote host.
 	
 ----- pgctl-err.log -----
 waiting for server to shut down.... done
