@@ -1,8 +1,11 @@
 // Desktop-only Classic entry row + shortcuts (owner, Nov 29 2026):
 //  - Candela-style entry row: [Code] [Item search] [Qty] [Price].
-//    Code + Enter adds by exact item code (the item's own sku
-//    always wins over the position fallback — 19 KKR codes
-//    collide); name + Enter adds as before; Qty + Price follow
+//    Code + Enter resolves the exact item code (the item's own
+//    sku always wins over the position fallback — 19 KKR codes
+//    collide) and moves the cursor to Qty; Enter in Qty adds
+//    the item to the bill below at that quantity (owner,
+//    Dec 12 2026 — code → Qty → Enter adds). Name + Enter
+//    adds as before; Qty + Price follow
 //    the SELECTED bill line (after an add the just-added line
 //    is selected — the CashCarry flow; clicking any line
 //    rebinds Qty to it). Price is a READ-ONLY readout of the
@@ -129,6 +132,28 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // add, never fighting later arrow-key selection).
   const [addedNote, setAddedNote] = useState<string | null>(null);
   const [addSeq, setAddSeq] = useState(0);
+  // Desktop (owner, Dec 12 2026): code → Qty → Enter adds.
+  // The Code field no longer adds on its Enter: the resolved
+  // item waits here as the PENDING add while the cursor sits
+  // in the Quantity field; Enter in Qty adds it to the bill
+  // below at the typed quantity. Typing a new code or name
+  // clears the pending item — a new resolution starts.
+  const [pendingCodeItem, setPendingCodeItem] = useState<ItemRow | null>(null);
+  const focusQtyField = () => {
+    const qty = document.getElementById("classic-entry-qty");
+    if (qty instanceof HTMLInputElement) {
+      qty.focus();
+      qty.select();
+    }
+  };
+  const pendCodeItem = (item: ItemRow) => {
+    setPendingCodeItem(item);
+    setEntryQty(1);
+    focusQtyField();
+  };
+  useEffect(() => {
+    setPendingCodeItem(null);
+  }, [codeQuery, search]);
   const selectedAddSeqRef = useRef(0);
   const justAddedLine =
     lastAddedItemId === null
@@ -244,6 +269,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
     setCodeQuery("");
     setEntryQty(1);
     setEntryError(null);
+    setPendingCodeItem(null);
     codeRef.current?.focus();
   };`,
     1,
@@ -338,11 +364,13 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       clearEntry();
     }
   };`,
-    `  // Desktop (owner, Nov 29 2026): the Code field adds by exact
-  // item code only — resolved by resolveCodeIndex (the item's
-  // own sku first, the position code only as a fallback). An
-  // unknown code answers with the entry error line, never a
-  // crash and never a silent no-op.
+    `  // Desktop (owner, Dec 12 2026): the Code field resolves by
+  // exact item code only — resolveCodeIndex (the item's own
+  // sku first, the position code only as a fallback) — and
+  // Enter moves the cursor to the Quantity field with the
+  // item PENDING; Enter in Qty adds it to the bill below.
+  // An unknown code answers with the entry error line, never
+  // a crash and never a silent no-op.
   const submitCode = () => {
     const q = codeQuery.trim();
     if (!q) return;
@@ -352,7 +380,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
       setEntryError(\`No item with code "\${q}" — check the code and try again.\`);
       return;
     }
-    addEntryItem(target.item);
+    pendCodeItem(target.item);
   };
   const onCodeKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
@@ -417,6 +445,16 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   const onQtyKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") {
       e.preventDefault();
+      // Desktop (owner, Dec 12 2026): a pending code item
+      // adds HERE — Enter in Qty puts the resolved item on
+      // the bill below at the typed quantity, then the cursor
+      // returns to the Code field for the next item.
+      if (pendingCodeItem) {
+        const item = pendingCodeItem;
+        setPendingCodeItem(null);
+        addEntryItem(item);
+        return;
+      }
       // Bound to the selected line: Enter commits the qty
       // edit and returns to the Code field. Unbound: the old
       // behaviour — Enter adds the highlighted match.
@@ -551,7 +589,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
                         // the pick lands before the dropdown closes.
                         e.preventDefault();
                         setEntryError(null);
-                        addEntryItem(opt.item);
+                        pendCodeItem(opt.item);
                       }}
                       onMouseEnter={() => setCodeHighlight(i)}
                     >
@@ -701,7 +739,9 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
           className="desktop-added-note mt-0.5 h-4 text-xs font-semibold text-(--desi-good-text)"
           aria-live="polite"
         >
-          {addedNote ?? ""}
+          {pendingCodeItem
+            ? \`Pending: \${pendingCodeItem.name} — set the quantity, Enter adds it\`
+            : addedNote ?? ""}
         </div>`,
     1,
   ],
@@ -2479,6 +2519,32 @@ function CashierMenu({`,
     classicFile,
     `                className="tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
     `                className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised\${chipIdx === recentSelIdx ? " bg-(--desi-accent-soft) ring-2 ring-(--desi-accent)" : ""}\`}`,
+    1,
+  ],
+  // ---- New Order / paid-card New Order return focus to Code
+  // (owner, Dec 12 2026: the cursor stays on the Code field
+  // by default — starting a fresh bill must land it there,
+  // not on the unmounted button / document body).
+  [
+    classicFile,
+    `                    onClick={() => {
+                      setNewOrderArmed(false);
+                      onClearCart();
+                    }}`,
+    `                    onClick={() => {
+                      setNewOrderArmed(false);
+                      onClearCart();
+                      codeRef.current?.focus();
+                    }}`,
+    1,
+  ],
+  [
+    classicFile,
+    `                onNewOrder={onNewOrderAfterPaid}`,
+    `                onNewOrder={() => {
+                  onNewOrderAfterPaid();
+                  codeRef.current?.focus();
+                }}`,
     1,
   ],
 ];

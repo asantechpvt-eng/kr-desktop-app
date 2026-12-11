@@ -52,7 +52,9 @@ const NOTE_ANCHOR = `        {/* Desktop (owner, Nov 29 2026): the "Added: <name
           className="desktop-added-note mt-0.5 h-4 text-xs font-semibold text-(--desi-good-text)"
           aria-live="polite"
         >
-          {addedNote ?? ""}
+          {pendingCodeItem
+            ? \`Pending: \${pendingCodeItem.name} — set the quantity, Enter adds it\`
+            : addedNote ?? ""}
         </div>`;
 
 const NOTE_NEW = `        {/* Desktop (owner, Nov 29 2026): the "Added: <name> ×
@@ -60,12 +62,14 @@ const NOTE_NEW = `        {/* Desktop (owner, Nov 29 2026): the "Added: <name> �
             it takes NO layout height (the grid starts right
             below the entry row, no dead band) and never shifts
             the layout when it appears or clears. */}
-        {addedNote && (
+        {(pendingCodeItem || addedNote) && (
           <div
             className="desktop-added-note pointer-events-none absolute bottom-0.5 right-4 z-20 rounded-md border border-line bg-panel px-2 py-0.5 text-xs font-semibold text-(--desi-good-text) shadow"
             aria-live="polite"
           >
-            {addedNote}
+            {pendingCodeItem
+              ? \`Pending: \${pendingCodeItem.name} — set the quantity, Enter adds it\`
+              : addedNote}
           </div>
         )}`;
 
