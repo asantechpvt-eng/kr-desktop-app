@@ -1099,11 +1099,17 @@ jobs:
 
       - name: Upload installer
         id: upload
+        # Quota-safe (Dec 11 2026): GitHub artifact storage is full and a
+        # failed upload used to kill the whole job before sign+publish.
+        # Publish scp's the LOCAL installer to the VPS — it never needs
+        # this artifact, so an upload failure must not block the build.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kkr-desktop-pos-setup-2.54.0
           path: installer/kkr-desktop-pos-setup-2.54.0.exe
           if-no-files-found: error
+          retention-days: 7
 
       # Auto-update signing (runs only when the owner has pasted the two
       # signing secrets). Produces <installer>.sig + latest.json next to
@@ -1142,6 +1148,9 @@ jobs:
 
       - name: Upload update files
         id: upload_update
+        # Quota-safe (Dec 11 2026): see Upload installer — an upload
+        # failure must not block sign+publish.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kkr-desktop-update-2.54.0
@@ -1149,6 +1158,7 @@ jobs:
             installer/kkr-desktop-pos-setup-2.54.0.exe.sig
             installer/latest.json
           if-no-files-found: ignore
+          retention-days: 7
 
       # Publish the signed update to the VPS (owner, Nov 28): the
       # app's Update button reads

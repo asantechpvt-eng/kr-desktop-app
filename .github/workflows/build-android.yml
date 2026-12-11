@@ -78,11 +78,16 @@ jobs:
 
       - name: Upload APK
         id: upload
+        # Quota-safe (Dec 11 2026): GitHub artifact storage is full; a
+        # failed upload must not block publish (publish scp's the LOCAL
+        # APK to the VPS and never needs this artifact).
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: kkr-tablet-pos
           path: ${{ runner.temp }}/kkr-tablet-pos.apk
           if-no-files-found: error
+          retention-days: 7
 
       # Publish the signed tablet update to the VPS (owner, Nov 28):
       # the app reads https://asanaipos.com/desktop-updates/tablet-latest.json
