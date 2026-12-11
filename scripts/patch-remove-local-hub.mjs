@@ -550,7 +550,7 @@ const EDITS = [
           Cashier surface: the bare panel, no rotate (canRotate
           defaults false — rotating unpairs every waiter tablet). */}
       {localHubOpen && (
-        <Modal>
+        <Modal onClose={() => setLocalHubOpen(false)}>
           <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-3 sm:p-4">
             <div
               className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl bg-panel p-5 shadow-xl sm:p-6"
