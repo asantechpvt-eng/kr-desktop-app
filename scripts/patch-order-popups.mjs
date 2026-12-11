@@ -316,7 +316,7 @@ const EDITS = [
     if (e.key !== "F6" && e.key !== "F4" && e.key !== "F9") return;`,
     1,
   ],
-  // ---- DesiTill: isClassicRef + Cards popup shortcuts (Alt+R/V/W/T).
+  // ---- DesiTill: isClassicRef + Cards popup shortcuts (Alt+R/V/W/T/H).
   [
     desiFile,
     `  const isClassic = viewMode === "classic" && isDesktop;`,
@@ -324,15 +324,15 @@ const EDITS = [
   isClassicRef.current = isClassic;
   // Desktop (owner, Nov 29 2026): Cards gets the popup shortcuts
   // Classic already has — Alt+R Saved Orders, Alt+V View all,
-  // Alt+W Waiter Orders, Alt+T table picker. Classic keeps its
-  // own handler (this one stands down there); open dialogs keep
-  // their keys.
+  // Alt+W Waiter Orders, Alt+T table picker, Alt+H Half / Full
+  // on the last line. Classic keeps its own handler (this one
+  // stands down there); open dialogs keep their keys.
   useEffect(() => {
     if (isClassic) return;
     const onKey = (e: KeyboardEvent) => {
       if (!e.altKey || e.ctrlKey || e.metaKey || e.repeat) return;
       const k = e.key.toLowerCase();
-      if (k !== "r" && k !== "v" && k !== "w" && k !== "t") return;
+      if (k !== "r" && k !== "v" && k !== "w" && k !== "t" && k !== "h") return;
       if (document.documentElement.style.overflow === "hidden") return;
       // Alt+letter never types into a field (the browser inserts no
       // character for an Alt combo), so these fire from fields too —
@@ -352,6 +352,20 @@ const EDITS = [
       if (k === "r") setSavedOrdersOpen(true);
       else if (k === "v") void openRecentAll();
       else if (k === "w") onOpenWaiterOrders();
+      else if (k === "h") {
+        // Half / Full on the last line (owner order, Dec 12 2026):
+        // Cards has no selected line — the line the cashier is
+        // working on is the last one added. Same guards as
+        // Classic's portion case: a real item, not by weight, and
+        // a current portion (portionOfSnapshot is null for
+        // per-piece items, so they never toggle).
+        const last = cartLines[cartLines.length - 1];
+        const cur =
+          last && last.item && !last.byWeight
+            ? portionOfSnapshot(last.variantName, last.item.variants, last.item.name)
+            : null;
+        if (last && cur) onSetPortion(last.key, cur === "Half" ? "Full" : "Half");
+      }
       else setTablePickerOpen(true);
     };
     window.addEventListener("keydown", onKey);
@@ -368,6 +382,26 @@ const EDITS = [
     recentDetail,
     onOpenWaiterOrders,
   ]);`,
+    1,
+  ],
+  // ---- DesiTill: Half / Full shortcut label (owner order, Dec 12
+  // 2026): the Alt+H key (Cards handler above — toggles the last
+  // line) is written tiny next to the portion toggle, but ONLY on
+  // the last line, the line Alt+H acts on. One label, same 10px /
+  // 60% style as the Classic keys; no-underline so the dotted
+  // underline of the toggle does not run under the hint. Lines
+  // with no portion (per-piece, deals) show no toggle and no hint.
+  [
+    desiFile,
+    `                        ({portion}) ·{" "}
+                      </button>`,
+    `                        ({portion}) ·{" "}
+                        {l.key === cartLines[cartLines.length - 1]?.key ? (
+                          <span className="ml-1 text-[10px] font-semibold no-underline opacity-60">
+                            Alt+H
+                          </span>
+                        ) : null}
+                      </button>`,
     1,
   ],
   // ---- DesiTill: Classic opens the unified dialogs.

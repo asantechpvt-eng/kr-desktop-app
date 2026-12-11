@@ -117,8 +117,9 @@ const EDITS = [
     1,
   ],
   // Shortcut-key hints sit closer to their labels (all Classic
-  // hint spans — function bar, Recent strip, footer bar, rail).
-  ["ml-1 text-[10px] font-semibold opacity-60", "ml-0.5 text-[10px] font-semibold opacity-60", 20],
+  // hint spans — function bar, Recent strip, footer bar, rail,
+  // Portion header Alt+H).
+  ["ml-1 text-[10px] font-semibold opacity-60", "ml-0.5 text-[10px] font-semibold opacity-60", 21],
   // BILL rail: big paddings tighten so the totals fit the
   // 720px height at rest without scrolling.
   [

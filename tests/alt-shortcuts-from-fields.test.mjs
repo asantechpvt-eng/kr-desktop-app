@@ -74,8 +74,8 @@ test("Cards: Alt+R/V/W/T handler has no typing early-return", () => {
   const handler = popups.slice(start, end);
   assert.doesNotMatch(handler, /tagName === "INPUT"/);
   assert.doesNotMatch(handler, /isContentEditable/);
-  // The four bindings are still there, Alt+V opens View all.
-  assert.match(handler, /if \(k !== "r" && k !== "v" && k !== "w" && k !== "t"\) return;/);
+  // The five bindings are still there, Alt+V opens View all.
+  assert.match(handler, /if \(k !== "r" && k !== "v" && k !== "w" && k !== "t" && k !== "h"\) return;/);
   assert.match(handler, /else if \(k === "v"\) void openRecentAll\(\);/);
   // Scroll-lock + open-dialog guards still own the keyboard.
   assert.match(

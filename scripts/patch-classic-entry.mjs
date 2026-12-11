@@ -2189,6 +2189,23 @@ function CashierMenu({`,
                   >`,
     1,
   ],
+  // Half / Full shortcut label (owner order, Dec 12 2026): the
+  // Alt+H key (Classic handler, portion case — toggles the
+  // selected line) is written tiny next to the Portion header,
+  // one label for the column, same 10px/60% KEY_SPAN style as
+  // the function-bar keys. The header is aria-hidden, so the
+  // hint is visual only — no a11y change.
+  [
+    classicFile,
+    `                    {h}
+                  </span>`,
+    `                    {h}
+                    {h === "Portion" ? (
+                      <span className="ml-1 text-[10px] font-semibold opacity-60">Alt+H</span>
+                    ) : null}
+                  </span>`,
+    1,
+  ],
   // The Code cell in each bill row (after Sr#).
   [
     classicFile,
