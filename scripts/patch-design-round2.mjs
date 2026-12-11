@@ -152,15 +152,14 @@ const EDITS = [
   ],
   // List view removed from the Classic switcher.
   [classicFile, `["list", "List"],\n`, ``, 1],
-  // List view removed from the DesiTill switcher + stored "list"
-  // preference falls back to Cards.
+  // List view removed from the DesiTill switcher. (The stored-"list"
+  // fallback edit that used to sit here is GONE — owner order, Dec 12
+  // 2026, default-Classic (POS 32ff8206): the mount effect no longer
+  // downgrades anything, it applies parseClassicView() directly, and
+  // a stored "list" is an explicit cashier choice, respected as List.
+  // Re-adding a list→Cards fallback here would overturn that newer
+  // decision. The button removal above still applies.)
   [desiFile, LIST_BUTTON + "\n", ``, 1],
-  [
-    desiFile,
-    `setViewMode(stored === "classic" ? "cards" : stored);`,
-    `setViewMode(stored === "classic" || stored === "list" ? "cards" : stored);`,
-    1,
-  ],
   // Nov 29 batch: OPEN chips get the prominent filled colour
   // (.desktop-chip-open in the CSS above); PAID chips unchanged.
   [
