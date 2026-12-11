@@ -886,7 +886,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
 
   // Desktop (owner, Nov 29 2026): a shortcut key for EVERY
   // Classic action. The till-wide keys (F9 KOT, F6 Pay, F4
-  // Print Bill, F7 Hold, F8 Void, F10 type, F11 Save, F12
+  // Print Bill, F7 Hold, F8 Void, F10 cycle order type, F11 Save, F12
   // Print) stay TillApp's — this handler never touches them
   // and skips any key currently mapped to one of them, so an
   // owner remap can never double-fire. Classic adds F1
@@ -1727,7 +1727,7 @@ function ShortcutsList({ shortcuts }: { shortcuts: TillShortcuts }) {
     [shortcuts.save, "Save — save the order as pending"],
     [shortcuts.hold, "Hold — hold the order"],
     [shortcuts.voidOrder, "Void — void the order"],
-    [shortcuts.takeawayDelivery, "TakeAway / Delivery — switch order type"],
+    [shortcuts.cycleOrderType, "Order type — cycle Dine-In / TakeAway / Delivery"],
   ];
   const classicKeys: [string, string][] = [
     ["F1", "Shortcuts — this list"],
