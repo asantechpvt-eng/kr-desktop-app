@@ -934,7 +934,8 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   // rest, plus +/-/Delete on the selected bill line. Same
   // once-registered + ref pattern as the arrow handler above;
   // a Modal (scroll-lock) or an open Classic panel owns the
-  // keys, and Alt keys never fire while typing in a field.
+  // keys. Alt+letter never types into a field, so Alt keys fire
+  // from fields too (owner, Dec 12 2026).
   const classicKeysRef = useRef({
     overlaysOpen: false,
     dropdownOpen: false,

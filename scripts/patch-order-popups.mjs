@@ -325,8 +325,8 @@ const EDITS = [
   // Desktop (owner, Nov 29 2026): Cards gets the popup shortcuts
   // Classic already has — Alt+R Saved Orders, Alt+V View all,
   // Alt+W Waiter Orders, Alt+T table picker. Classic keeps its
-  // own handler (this one stands down there); typing and open
-  // dialogs keep their keys.
+  // own handler (this one stands down there); open dialogs keep
+  // their keys.
   useEffect(() => {
     if (isClassic) return;
     const onKey = (e: KeyboardEvent) => {
