@@ -1789,6 +1789,19 @@ import {
       typeof body.tillSessionId === "string" ? body.tillSessionId : null,
   });
   const tillSessionId = ensured.sessionId;
+  // The ensured session is proven current-day, so its business day
+  // IS today — re-read its opened day for the month-close guard
+  // below (upstream reads tillRow.opened_day; the old session
+  // resolution block that defined tillRow is replaced above).
+  // Patch repair Dec 11 2026 (2.54.0, POS pin 2ae950cf): without
+  // this, tsc fails "Cannot find name 'tillRow'".
+  const tillRow = (
+    await client.query<{ opened_day: string }>(
+      \`SELECT (business_day_of(opened_at)::text) AS opened_day FROM till_sessions WHERE id = $1\`,
+      [tillSessionId],
+    )
+  ).rows[0];
+  if (!tillRow) return fail(400, { error: "Till session not found" });
   if (ensured.autoOpened) {
     desktopWarn(desktopWarnings, "Till session was auto-opened for this order");
   } else if (ensured.rehomed) {
