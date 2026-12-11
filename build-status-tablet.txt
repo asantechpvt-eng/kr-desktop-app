@@ -1,7 +1,7 @@
 build-status: failure
 ref: refs/tags/tablet-v2.54.0
-run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/48742621956
-at: 2026-12-11 08:13:42 +00:00
+run: https://github.com/asantechpvt-eng/kr-desktop-app/actions/runs/48748364747
+at: 2026-12-11 08:52:31 +00:00
 steps: checkout=success java=success gradle=success decode_keystore=success build_apk=success upload=failure publish_update=skipped
 
 ----- What went wrong -----
@@ -43,10 +43,10 @@ to this project's gradle.properties.
 > Task :app:mapReleaseSourceSetPaths
 > Task :app:generateReleaseResources
 > Task :app:packageReleaseResources
-> Task :app:mergeReleaseResources
+> Task :app:parseReleaseLocalResources
 > Task :app:createReleaseCompatibleScreenManifests
 > Task :app:extractDeepLinksRelease
-> Task :app:parseReleaseLocalResources
+> Task :app:mergeReleaseResources
 > Task :app:processReleaseMainManifest
 > Task :app:processReleaseManifest
 > Task :app:processReleaseManifestForPackage
@@ -61,7 +61,6 @@ to this project's gradle.properties.
 > Task :app:checkReleaseDuplicateClasses
 > Task :app:desugarReleaseFileDependencies
 > Task :app:mergeReleaseStartupProfile
-
 > Task :app:compileReleaseKotlin
 w: file:///home/runner/work/kr-desktop-app/kr-desktop-app/tablet-app/app/src/main/java/com/asantech/kkr/tablet/MainActivity.kt:25:8 'class IntentIntegrator : Any' is deprecated. Deprecated in Java.
 w: file:///home/runner/work/kr-desktop-app/kr-desktop-app/tablet-app/app/src/main/java/com/asantech/kkr/tablet/MainActivity.kt:261:13 'var databaseEnabled: Boolean' is deprecated. Deprecated in Java.
@@ -100,5 +99,5 @@ w: file:///home/runner/work/kr-desktop-app/kr-desktop-app/tablet-app/app/src/mai
 > Task :app:lintVitalRelease
 > Task :app:assembleRelease
 
-BUILD SUCCESSFUL in 2m 1s
+BUILD SUCCESSFUL in 2m 33s
 45 actionable tasks: 45 executed
