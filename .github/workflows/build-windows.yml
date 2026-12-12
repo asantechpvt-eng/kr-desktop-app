@@ -484,6 +484,19 @@ jobs:
           node scripts/patch-forms-candela-design.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-forms-candela.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Chunk-load self-recovery (owner, Dec 12 2026 evening): after
+      # the 2.55 update the till opened to Next's default "This page
+      # couldn't load" boundary — the SW replayed the previous
+      # build's cached document, a chunk missing from the static
+      # cache 404'd on the new server, and nothing self-healed.
+      # Pre-paint recovery listener + error boundaries + SW static
+      # 404 pages-cache purge. Runs last.
+      - name: Patch POS chunk-load self-recovery for desktop
+        id: patch_chunk_recovery
+        run: |
+          node scripts/patch-chunk-recovery.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-chunk-recovery.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
