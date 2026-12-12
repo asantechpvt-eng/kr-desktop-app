@@ -61,15 +61,16 @@ const NOTE_NEW = `        {/* Desktop (owner, Nov 29 2026): the "Added: <name> �
             <qty>" confirmation — an absolute overlay chip, so
             it takes NO layout height (the grid starts right
             below the entry row, no dead band) and never shifts
-            the layout when it appears or clears. */}
-        {(pendingCodeItem || addedNote) && (
+            the layout when it appears or clears. Owner Dec 12
+            2026 ~22:35: the "Pending: <item>" line is REMOVED —
+            Code->Qty flow unchanged, only the visible line goes;
+            the chip now shows the Added confirmation only. */}
+        {addedNote && (
           <div
             className="desktop-added-note pointer-events-none absolute bottom-0.5 right-4 z-20 rounded-md border border-line bg-panel px-2 py-0.5 text-xs font-semibold text-(--desi-good-text) shadow"
             aria-live="polite"
           >
-            {pendingCodeItem
-              ? \`Pending: \${pendingCodeItem.name} — set the quantity, Enter adds it\`
-              : addedNote}
+            {addedNote}
           </div>
         )}`;
 
