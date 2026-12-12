@@ -230,7 +230,17 @@ export default function ErrorBoundary({
   reset: () => void;
 }) {
   useEffect(() => {
-    if (isChunkLoadError(error)) void recoverFromChunkError();
+    if (!isChunkLoadError(error)) return;
+    // Retry while this screen is up (Dec 12 2026 night): a single
+    // attempt can fail because the local server was still busy
+    // starting (probe fails) or because the one-per-minute guard
+    // was still holding from a just-fired reload. recoverFrom-
+    // ChunkError is itself probe-gated and guard-capped, so
+    // polling it can never reload-loop — it heals the moment the
+    // server answers and the guard allows, with no human tap.
+    void recoverFromChunkError();
+    const timer = setInterval(() => void recoverFromChunkError(), 5000);
+    return () => clearInterval(timer);
   }, [error]);
 
   return (
@@ -309,38 +319,47 @@ export default function GlobalError({
     if (error?.name !== "ChunkLoadError" && !CHUNK_PATTERN.test(message)) {
       return;
     }
-    try {
-      const last = Number(sessionStorage.getItem(GUARD_KEY) || 0);
-      if (last && Date.now() - last < WINDOW_MS) return;
-    } catch {
-      /* guard storage unavailable — still try once */
-    }
-    fetch(window.location.href, {
-      cache: "no-store",
-      credentials: "same-origin",
-    })
-      .then(async (res) => {
-        if (!res || !res.ok) return;
-        try {
-          sessionStorage.setItem(GUARD_KEY, String(Date.now()));
-        } catch {
-          /* ignore */
-        }
-        try {
-          const names = await caches.keys();
-          await Promise.all(
-            names
-              .filter((n) => n.startsWith("asantech-pages-"))
-              .map((n) => caches.delete(n)),
-          );
-        } catch {
-          /* a failed purge must never block the reload */
-        }
-        window.location.reload();
+    // Retry while this screen is up (Dec 12 2026 night): one
+    // attempt can fail on a busy-starting server (probe fails)
+    // or a still-holding guard; polling the probe-gated,
+    // guard-capped attempt heals by itself, never loops.
+    const attempt = () => {
+      try {
+        const last = Number(sessionStorage.getItem(GUARD_KEY) || 0);
+        if (last && Date.now() - last < WINDOW_MS) return;
+      } catch {
+        /* guard storage unavailable — still try once */
+      }
+      fetch(window.location.href, {
+        cache: "no-store",
+        credentials: "same-origin",
       })
-      .catch(() => {
-        /* server unreachable — keep the cached document */
-      });
+        .then(async (res) => {
+          if (!res || !res.ok) return;
+          try {
+            sessionStorage.setItem(GUARD_KEY, String(Date.now()));
+          } catch {
+            /* ignore */
+          }
+          try {
+            const names = await caches.keys();
+            await Promise.all(
+              names
+                .filter((n) => n.startsWith("asantech-pages-"))
+                .map((n) => caches.delete(n)),
+            );
+          } catch {
+            /* a failed purge must never block the reload */
+          }
+          window.location.reload();
+        })
+        .catch(() => {
+          /* server unreachable — keep the cached document */
+        });
+    };
+    attempt();
+    const timer = setInterval(attempt, 5000);
+    return () => clearInterval(timer);
   }, [error]);
 
   return (

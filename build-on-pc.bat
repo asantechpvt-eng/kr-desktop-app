@@ -207,6 +207,8 @@ node scripts\patch-forms-candela-design.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-chunk-recovery.mjs pos-repo
 if errorlevel 1 goto :fail
+node scripts\patch-till-note-hooks.mjs pos-repo
+if errorlevel 1 goto :fail
 echo.
 
 rem ---------- 5. build the POS server ---------------------------------------

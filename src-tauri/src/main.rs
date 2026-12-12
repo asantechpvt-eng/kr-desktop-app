@@ -325,6 +325,53 @@ fn data_dir(app: &AppHandle) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("KKR Desktop POS"))
 }
 
+/// Permanent update-open fix (owner, Dec 12 2026 night: "update m
+/// permanent solution set kr k do" — after an Update the app must
+/// open straight to login/till; no error screen, no manual
+/// Reload/Exit/cache-delete ever).
+///
+/// The WebView profile survives updates, so the previous build's
+/// service worker + Cache Storage can replay a stale document
+/// whose chunks the new server no longer has — the 2.55/2.56
+/// open failure. The shell knows its own version: on the first
+/// start after a version change (including the first start of a
+/// build that predates this marker), clear ALL browsing data
+/// BEFORE any navigation, so no stale document, worker, or chunk
+/// can ever be served. The cost is one fresh login after each
+/// update — the owner's bar explicitly allows landing on login.
+/// Business data (database, license, settings, sync state) lives
+/// outside the WebView profile and is untouched. Same version =
+/// no clear, so daily opens keep the session and remembered
+/// login. Patch #41 chunk recovery stays as the safety net.
+fn should_clear_web_state(stored: Option<&str>, current: &str) -> bool {
+    match stored {
+        Some(v) => v.trim() != current,
+        None => true,
+    }
+}
+
+fn clear_web_state_on_version_change(app: &AppHandle) {
+    let current = env!("CARGO_PKG_VERSION");
+    let marker = data_dir(app).join("last-run-version.txt");
+    let stored = std::fs::read_to_string(&marker).ok();
+    if !should_clear_web_state(stored.as_deref(), current) {
+        return;
+    }
+    log(&format!(
+        "Version changed ({} -> {current}) — clearing WebView state so the app opens straight to login",
+        stored.as_deref().map(str::trim).unwrap_or("unknown")
+    ));
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(e) = window.clear_all_browsing_data() {
+            log(&format!("WebView state clear failed (continuing): {e}"));
+        }
+    }
+    let _ = std::fs::create_dir_all(data_dir(app));
+    if let Err(e) = std::fs::write(&marker, current) {
+        log(&format!("Could not record last-run version: {e}"));
+    }
+}
+
 /// Path of the sync-state file the sync engine maintains.
 /// Written by sync/ (see docs/tauri-scaffold.md); read by get_last_synced.
 fn sync_state_path(app: &AppHandle) -> PathBuf {
@@ -3267,6 +3314,12 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let _ = LOG_FILE.set(data_dir(&handle).join("sidecars.log"));
+            // Permanent update-open fix (owner, Dec 12 2026 night):
+            // first start after a version change clears the WebView
+            // profile BEFORE any navigation, so a stale document /
+            // service worker / chunk from the previous build can
+            // never be served — the app opens straight to login.
+            clear_web_state_on_version_change(&handle);
             // System tray (owner, Nov 29): built first so it is
             // there even while first-run provisioning runs. A tray
             // failure must never stop the POS — log and continue.
@@ -3459,4 +3512,28 @@ fn main() {
             shutdown_sidecars_bounded(app_handle, Duration::from_secs(8));
         }
     });
+}
+
+#[cfg(test)]
+mod web_state_clear_tests {
+    use super::should_clear_web_state;
+
+    #[test]
+    fn first_start_without_marker_clears() {
+        // Pre-2.57 installs have no marker; their stale WebView
+        // state is exactly what must go.
+        assert!(should_clear_web_state(None, "2.57.0"));
+    }
+
+    #[test]
+    fn version_change_clears() {
+        assert!(should_clear_web_state(Some("2.56.0"), "2.57.0"));
+        assert!(should_clear_web_state(Some("2.57.0\n"), "2.58.0"));
+    }
+
+    #[test]
+    fn same_version_keeps_session() {
+        assert!(!should_clear_web_state(Some("2.57.0"), "2.57.0"));
+        assert!(!should_clear_web_state(Some(" 2.57.0\n"), "2.57.0"));
+    }
 }
