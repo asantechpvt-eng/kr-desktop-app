@@ -531,6 +531,16 @@ jobs:
           node scripts/patch-light-mode-colors.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-light-mode-colors.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Till-selected payment method carries into the F6 Pay popup
+      # pre-selected (owner, Dec 12 2026 ~22:48 PKT — Card selected
+      # on the till recorded as CASH in My Today because the popup
+      # defaulted to Cash). Patch #45.
+      - name: Patch POS pay-method carry for desktop
+        id: patch_pay_method_carry
+        run: |
+          node scripts/patch-pay-method-carry.mjs pos-repo 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\patch-pay-method-carry.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Cache POS node_modules
         uses: actions/cache@v4
         with:
