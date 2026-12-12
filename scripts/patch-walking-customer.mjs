@@ -51,11 +51,15 @@ const EDITS = [
   [
     `    setCustomer(null);
     setCaptured(null);
+    // A fresh bill carries no note either.
+    setOrderNote("");
     // A fresh bill is never armed: drop any staff pick / self mode.`,
     `    setCustomer(null);
     // Desktop (owner, Nov 29 2026): fresh bills default to
     // "Walking Customer" (see the captured state above).
     setCaptured(${DEFAULT});
+    // A fresh bill carries no note either.
+    setOrderNote("");
     // A fresh bill is never armed: drop any staff pick / self mode.`,
   ],
   // The captured chip's subtitle: the default is a walk-in, not

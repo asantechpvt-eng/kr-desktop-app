@@ -737,9 +737,9 @@ const EDITS = [
     classicFile,
     `          onClick={() => togglePanel("held")}
           aria-pressed={openPanel === "held"}
-          className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
+          className="min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
     `          onClick={() => onOpenSavedOrders?.()}
-          className="min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
+          className="min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
     1,
   ],
   [

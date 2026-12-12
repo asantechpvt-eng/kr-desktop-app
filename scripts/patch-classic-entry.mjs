@@ -777,7 +777,7 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   ],
   [
     classicFile,
-    `className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-inset/40 px-3 py-0.5"`,
+    `className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-inset/40 px-3 py-0"`,
     `className="flex flex-wrap items-center gap-2.5 px-1 py-1"`,
     1,
   ],
@@ -908,8 +908,8 @@ import type { TillShortcuts } from "@/lib/keyboard-shortcuts";`,
   ],
   [
     classicFile,
-    `<div className="relative flex items-center justify-between border-t border-line bg-inset/50 px-3 py-1 text-xs">`,
-    `<div className="relative flex items-center justify-between border-t border-line bg-inset/50 px-3 py-1.5 text-xs">`,
+    `<div className="relative flex items-center justify-between border-t border-line bg-inset/50 py-0.5 pl-20 pr-3 text-xs">`,
+    `<div className="relative flex items-center justify-between border-t border-line bg-inset/50 py-1.5 pl-20 pr-3 text-xs">`,
     1,
   ],
   // ---- Shortcut handler: a key for EVERY Classic action.
@@ -2065,13 +2065,15 @@ function CashierMenu({`,
   // ---- TillApp: setLinePrice + prop.
   [
     tillFile,
-    `    setCart((cs) =>
-      clean <= 0 ? cs.filter((l) => l.key !== key) : cs.map((l) => (l.key === key ? { ...l, qty: clean } : l)),
+    `    if (link) applyLinePortion(key, link.portion, true, link.qty);
+    setCart((cs) =>
+      finalQty <= 0 ? cs.filter((l) => l.key !== key) : cs.map((l) => (l.key === key ? { ...l, qty: finalQty } : l)),
     );
     touch();
   }`,
-    `    setCart((cs) =>
-      clean <= 0 ? cs.filter((l) => l.key !== key) : cs.map((l) => (l.key === key ? { ...l, qty: clean } : l)),
+    `    if (link) applyLinePortion(key, link.portion, true, link.qty);
+    setCart((cs) =>
+      finalQty <= 0 ? cs.filter((l) => l.key !== key) : cs.map((l) => (l.key === key ? { ...l, qty: finalQty } : l)),
     );
     touch();
   }
@@ -2506,11 +2508,11 @@ function CashierMenu({`,
     classicFile,
     `                  aria-current="true"
                   title="On the bill now"
-                  className="tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)"`,
+                  className="tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)"`,
     `                  aria-current="true"
                   data-strip-chip={chipIdx}
                   title="On the bill now"
-                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""}\`}`,
+                  className={\`tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""}\`}`,
     1,
   ],
   [
@@ -2526,8 +2528,8 @@ function CashierMenu({`,
   ],
   [
     classicFile,
-    `                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40 \${`,
-    `                  className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""} \${`,
+    `                  className={\`tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40 \${`,
+    `                  className={\`tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40\${chipIdx === recentSelIdx ? " ring-2 ring-(--desi-accent)" : ""} \${`,
     1,
   ],
   [
@@ -2541,8 +2543,8 @@ function CashierMenu({`,
   ],
   [
     classicFile,
-    `                className="tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
-    `                className={\`tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised\${chipIdx === recentSelIdx ? " bg-(--desi-accent-soft) ring-2 ring-(--desi-accent)" : ""}\`}`,
+    `                className="tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised"`,
+    `                className={\`tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised\${chipIdx === recentSelIdx ? " bg-(--desi-accent-soft) ring-2 ring-(--desi-accent)" : ""}\`}`,
     1,
   ],
   // ---- New Order / paid-card New Order return focus to Code

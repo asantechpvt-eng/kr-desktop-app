@@ -84,22 +84,22 @@ const EDITS = [
     1,
   ],
   [
-    "tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)",
+    "tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-2 py-1 text-xs font-bold text-(--desi-accent-text)",
     "tnum min-h-7 shrink-0 whitespace-nowrap rounded-lg border border-(--desi-accent) bg-(--desi-accent-soft) px-1.5 py-0.5 text-[11px] font-bold text-(--desi-accent-text)",
     1,
   ],
   [
-    "tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40",
+    "tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border px-2 py-1 text-xs font-semibold text-ink transition disabled:opacity-40",
     "tnum min-h-7 shrink-0 whitespace-nowrap rounded-lg border px-1.5 py-0.5 text-[11px] font-semibold text-ink transition disabled:opacity-40",
     1,
   ],
   [
-    "tnum min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised",
+    "tnum min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-2 py-1 text-xs font-semibold text-ink transition hover:bg-raised",
     "tnum min-h-7 shrink-0 whitespace-nowrap rounded-lg border border-line bg-panel px-1.5 py-0.5 text-[11px] font-semibold text-ink transition hover:bg-raised",
     1,
   ],
   [
-    "min-h-9 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised",
+    "min-h-8 shrink-0 whitespace-nowrap rounded-lg border border-line px-2.5 py-1 text-xs font-semibold text-ink transition hover:bg-raised",
     "min-h-7 shrink-0 whitespace-nowrap rounded-lg border border-line px-2 py-0.5 text-[11px] font-semibold text-ink transition hover:bg-raised",
     2,
   ],

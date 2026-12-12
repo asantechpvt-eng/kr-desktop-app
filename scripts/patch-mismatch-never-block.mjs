@@ -234,19 +234,29 @@ const EDITS = [
   [
     updateFile,
     `         delivery_phone = $27,
+         -- Order note (owner order, Dec 12 2026): the cashier's
+         -- free-text note — an explicit null clears a note the
+         -- cashier removed; absent keeps the stored one.
+         online_note = $28,
          updated_at = now()`,
     `         delivery_phone = $27,
-         price_variance_paisa = $28,
+         -- Order note (owner order, Dec 12 2026): the cashier's
+         -- free-text note — an explicit null clears a note the
+         -- cashier removed; absent keeps the stored one.
+         online_note = $28,
+         price_variance_paisa = $29,
          updated_at = now()`,
     1,
   ],
   [
     updateFile,
     `        deliveryPhone !== undefined ? deliveryPhone : order.delivery_phone,
+        body.note !== undefined ? parseOrderNote(body.note) : order.online_note,
       ],
     );
     await insertOrderItems(client, session.tenantId, id, prepared);`,
     `        deliveryPhone !== undefined ? deliveryPhone : order.delivery_phone,
+        body.note !== undefined ? parseOrderNote(body.note) : order.online_note,
         prepared.expectedMismatchPaisa,
       ],
     );
