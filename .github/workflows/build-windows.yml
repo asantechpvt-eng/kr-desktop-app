@@ -1,6 +1,6 @@
 # KKR Desktop POS — Windows build (GitHub Actions)
 #
-# Produces installer/kkr-desktop-pos-setup-2.58.0.exe (NSIS installer:
+# Produces installer/kkr-desktop-pos-setup-2.59.0.exe (NSIS installer:
 # Tauri shell + Node sidecar + standalone POS server + PostgreSQL 16
 # sidecar). AsanPrint is NOT bundled here — it ships separately from
 # ~/workspace/asanprint/ (see docs/build-windows.md).
@@ -18,15 +18,18 @@
 
 name: Build Windows installer
 
-# The POS code is PINNED to the exact live deployed ref (owner, Nov 27:
+# The POS code is PINNED to an exact deployed ref (owner, Nov 27:
 # "pos.kkr wala complete version idr land kro"). GitHub's default branch
-# (main @ 3d0ce3a9, Oct 20) is 1,424 commits BEHIND live — cloning it
-# ships an old POS. Live ref read from the VPS /opt/kkr-pos/DEPLOYED_REF
-# (12e19a06, Nov 26 "Stale till-session deadlock"). To re-pin after a
-# live ship: re-read DEPLOYED_REF on the VPS and update POS_REF here
-# AND in build-on-pc.bat.
+# (main @ 3d0ce3a9, Oct 20) is far BEHIND — cloning it ships an old
+# POS. Pin aa18fe61 (Dec 19 2026, 2.59.0): staging tip with the KKR
+# sidebar dropdown groups (owner order Dec 19 — live + offline) plus
+# the till-note hooks fix (481e7760) and F6 tender carry (db6e4225),
+# which make desktop patches #42/#45 verified no-ops. Live
+# (pos.kkrrestaurant.com) was still 4cf9bd53 at pin time — the live
+# swap is a separate owner decision. To re-pin after a ship: update
+# POS_REF here AND in build-on-pc.bat.
 env:
-  POS_REF: 2c6be059b6af6632f16bb61095bf2e1ac59cab1d
+  POS_REF: aa18fe618157ad6ebdfc5836d0b0617bf5e3ccb0
 
 on:
   workflow_dispatch:
@@ -502,7 +505,9 @@ jobs:
       # `if (loading)` early return, so every cold till open threw
       # "Rendered more hooks than during the previous render" and
       # stranded the till on the error screen (Reload loops).
-      # Moves the hook beside the orderNote state. Runs last.
+      # Moves the hook beside the orderNote state. Since pin aa18fe61
+      # the POS tree carries the fix (481e7760) — the patch verifies
+      # it and no-ops; it stays as a guard. Runs last.
       - name: Patch POS till note hooks order for desktop
         id: patch_till_note_hooks
         run: |
@@ -534,7 +539,9 @@ jobs:
       # Till-selected payment method carries into the F6 Pay popup
       # pre-selected (owner, Dec 12 2026 ~22:48 PKT — Card selected
       # on the till recorded as CASH in My Today because the popup
-      # defaulted to Cash). Patch #45.
+      # defaulted to Cash). Patch #45. Since pin aa18fe61 the POS tree
+      # carries the fix (db6e4225) — the patch verifies it and
+      # no-ops; it stays as a guard.
       - name: Patch POS pay-method carry for desktop
         id: patch_pay_method_carry
         run: |
@@ -1163,8 +1170,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-pos-setup-2.58.0
-          path: installer/kkr-desktop-pos-setup-2.58.0.exe
+          name: kkr-desktop-pos-setup-2.59.0
+          path: installer/kkr-desktop-pos-setup-2.59.0.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -1186,18 +1193,18 @@ jobs:
           # values; the key is a single line so Trim is safe.
           $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim() }
-          $exe = "installer/kkr-desktop-pos-setup-2.58.0.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.59.0.exe"
           tauri signer sign $exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-Content "$exe.sig" -Raw
           $latest = @{
-            version = "2.58.0"
+            version = "2.59.0"
             notes = "KKR Desktop POS update"
             pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             platforms = @{
               "windows-x86_64" = @{
                 signature = $sig.Trim()
-                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.58.0.exe"
+                url = "https://asanaipos.com/desktop-updates/kkr-desktop-pos-setup-2.59.0.exe"
               }
             }
           }
@@ -1210,9 +1217,9 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: kkr-desktop-update-2.58.0
+          name: kkr-desktop-update-2.59.0
           path: |
-            installer/kkr-desktop-pos-setup-2.58.0.exe.sig
+            installer/kkr-desktop-pos-setup-2.59.0.exe.sig
             installer/latest.json
           if-no-files-found: ignore
           retention-days: 7
@@ -1236,7 +1243,7 @@ jobs:
           $keyFile = "$env:RUNNER_TEMP\update-key"
           Set-Content -Path $keyFile -Value $env:VPS_UPDATE_SSH_KEY -NoNewline
           icacls $keyFile /inheritance:r /grant:r "$env:USERNAME`:R" | Out-Null
-          $exe = "installer/kkr-desktop-pos-setup-2.58.0.exe"
+          $exe = "installer/kkr-desktop-pos-setup-2.59.0.exe"
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/desktop-updates/
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           scp -i $keyFile -o StrictHostKeyChecking=accept-new $exe "installer/latest.json" root@173.249.1.222:/opt/asanaipos-website/html/desktop-updates/

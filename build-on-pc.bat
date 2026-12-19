@@ -82,11 +82,12 @@ if errorlevel 1 (
 echo.
 
 rem ---------- 3. POS repo (private, PINNED to the live version) --------------
-rem POS_REF = the exact code running on pos.kkrrestaurant.com (read from
-rem the VPS /opt/kkr-pos/DEPLOYED_REF). GitHub's main branch is far behind
-rem live, so a plain clone/pull would build an old POS. To re-pin after a
-rem live ship, update POS_REF here AND in .github\workflows\build-windows.yml.
-set "POS_REF=2c6be059b6af6632f16bb61095bf2e1ac59cab1d"
+rem POS_REF = aa18fe61 (Dec 19 2026, 2.59.0): staging tip with the KKR
+rem sidebar dropdown groups + till-note hooks fix + F6 tender carry.
+rem GitHub's main branch is far behind, so a plain clone/pull would
+rem build an old POS. To re-pin after a ship, update POS_REF here AND
+rem in .github\workflows\build-windows.yml.
+set "POS_REF=aa18fe618157ad6ebdfc5836d0b0617bf5e3ccb0"
 set "STEP=Step 3 - Getting the POS repo (pos-repo)"
 echo [3/8] Getting the POS repo (live version %POS_REF:~0,8%) ...
 if exist "pos-repo\.git" (
@@ -208,6 +209,12 @@ if errorlevel 1 goto :fail
 node scripts\patch-chunk-recovery.mjs pos-repo
 if errorlevel 1 goto :fail
 node scripts\patch-till-note-hooks.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-note-popup.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-light-mode-colors.mjs pos-repo
+if errorlevel 1 goto :fail
+node scripts\patch-pay-method-carry.mjs pos-repo
 if errorlevel 1 goto :fail
 echo.
 

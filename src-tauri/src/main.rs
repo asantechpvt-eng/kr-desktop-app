@@ -3528,7 +3528,7 @@ mod web_state_clear_tests {
     #[test]
     fn version_change_clears() {
         assert!(should_clear_web_state(Some("2.56.0"), "2.57.0"));
-        assert!(should_clear_web_state(Some("2.57.0\n"), "2.58.0"));
+        assert!(should_clear_web_state(Some("2.57.0\n"), "2.59.0"));
     }
 
     #[test]
